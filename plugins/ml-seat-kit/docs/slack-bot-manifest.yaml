@@ -1,0 +1,38 @@
+# Your assistant's own Slack bot - Slack app manifest
+#
+# What it is for: your assistant sends you a direct message through this bot, so Slack notifies you.
+# Your assistant is not allowed to post in Slack as you, so without the bot its notes stay in its
+# own window.
+#
+# Before you paste it: change "My Assistant" to your assistant's name, in the two places below.
+# The steps are in SLACK_BOT.md, next to this file.
+#
+# Two scopes and nothing else, on purpose:
+#   chat:write   post a message (chat.postMessage)
+#   im:write     open the direct message with you (conversations.open)
+# No read scope of any kind, no user scopes, no event subscriptions, no slash commands: the bot
+# cannot read anything in your Slack and cannot answer a message. The messages tab is read only,
+# so nobody can write to it.
+#
+# Who it messages. The kit's script only ever messages you. The token itself could message anyone
+# in your workspace, so it is a secret.
+display_information:
+  name: My Assistant
+  description: Sends you your assistant's notes as a direct message, so Slack notifies you.
+features:
+  bot_user:
+    display_name: My Assistant
+    always_online: false
+  app_home:
+    home_tab_enabled: false
+    messages_tab_enabled: true
+    messages_tab_read_only_enabled: true
+oauth_config:
+  scopes:
+    bot:
+      - chat:write
+      - im:write
+settings:
+  org_deploy_enabled: false
+  socket_mode_enabled: false
+  token_rotation_enabled: false

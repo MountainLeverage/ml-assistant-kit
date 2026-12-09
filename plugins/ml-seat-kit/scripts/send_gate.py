@@ -2,7 +2,8 @@
 
 Wired by seat_setup.py into the seat's own .claude/settings.json (absolute Python, no shell, onFailure "block") for
 every MCP tool whose name carries a send, reply, forward, respond or RSVP word, or an event or invite word (an
-invitation is a send). The gate still first asks one question: is this session's project folder a seat folder (the
+invitation is a send), and, since 0.1.8 round 1, each of the Slack connector's write tools (SLACK_WRITES), which it
+always denies in a seat. The gate still first asks one question: is this session's project folder a seat folder (the
 marker .seat/seat.json, at the folder or above it)?
 
   Not a seat  -> does nothing: exit 0, no output, the normal permission flow continues.
@@ -38,6 +39,17 @@ NO_RSVP = "Drafts only: I never answer invites. Open the invite in Google Calend
 NO_SEND = "Drafts only: this assistant never sends anything. Send it yourself if you want it sent."
 NO_INVITE = ("Drafts only: I never invite people, and I never change or remove an event, because that can "
              "notify its guests. Do it yourself in Google Calendar.")
+NO_SLACK = ("Drafts only: this assistant never posts, schedules, uploads, reacts or changes anything in Slack. "
+            "Give the person the text to send themselves.")
+# The Slack connector's tools that put something in front of other people or change Slack, sorted by what each one
+# does, not by its name (create_canvas starts with a draft-like verb but publishes). Since 0.1.8 round 1. The seat's
+# matcher (seat_setup.GATE_MATCHER) and deny rules (seat_setup.SLACK_DENY) are built from this list. Its read tools
+# (read, search, get_reactions, list_channel_members, list_user_channels) stay allowed.
+SLACK_WRITES = ("slack_send_message", "slack_send_message_draft", "slack_schedule_message",
+                "slack_get_file_upload_url", "slack_complete_file_upload", "slack_add_reaction",
+                "slack_create_canvas", "slack_update_canvas", "slack_create_conversation", "slack_create_list",
+                "slack_update_list", "slack_add_list_record", "slack_update_list_record", "slack_add_list_comment",
+                "slack_update_list_comment")
 EVENT_WORDS = {"event", "events", "meeting", "meetings", "appointment", "appointments"}
 INVITE_WORDS = {"invite", "invites", "invitation", "invitations", "invitee", "invitees"}
 EVENT_READS = {"list", "get", "search", "read", "find", "fetch"}
@@ -153,6 +165,8 @@ def decide(event):
         tool = event.get("tool_name")
         if not isinstance(tool, str) or not tool.strip():
             return True, "Drafts only: the send gate could not tell which tool this is, so it refused it."
+        if tool.rsplit("__", 1)[-1].lower() in SLACK_WRITES:
+            return True, NO_SLACK
         ws = words(tool.rsplit("__", 1)[-1])
         if any(w in SEND_VERBS for w in ws[:1]) or any(w in ("send", "respond", "rsvp") for w in ws):
             return True, reason_for(tool)

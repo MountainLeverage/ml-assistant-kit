@@ -2,6 +2,7 @@
 
     python -I tick.py [--seat <folder>] check        -> FREE, HELD (with the seat that runs the loop), or UNKNOWN
     python -I tick.py [--seat <folder>] begin        -> STOP, or the epoch to search mail after, then any due lines
+                                                        (promises, backup, and BRIEF DUE from brief.py)
     python -I tick.py [--seat <folder>] end "<note>" -> rewrites state/loop_state.json (its time is the liveness signal)
     python -I tick.py [--seat <folder>] sleep        -> the sleeper: run it in the background; it exits when the next
                                                         tick is due (30 min by day, 60 at night and on weekends) or a
@@ -103,6 +104,25 @@ def _wake_lines(restate=False, now=None):
         return ["WAKES UNREADABLE: %s %s" % (type(e).__name__, str(e)[:120])]
 
 
+def _brief_line():
+    """BRIEF DUE (or BRIEF PROBLEM) when the person's daily brief is due; None when it is not, or none is set up."""
+    try:
+        import brief
+        return brief.due_line(ROOT)
+    except Exception as e:  # noqa: BLE001
+        return "BRIEF UNREADABLE: %s %s" % (type(e).__name__, str(e)[:120])
+
+
+def _brief_wake(now):
+    """The next brief's time, so the sleeper wakes for it; infinity when there is none to wait for."""
+    try:
+        import brief
+        at = brief.next_wake(ROOT, now)
+    except Exception:  # noqa: BLE001
+        return float("inf")
+    return float("inf") if at is None else max(at, now + 120)
+
+
 def begin():
     if (ROOT / "state" / "STOP").exists():
         print("STOP")
@@ -120,6 +140,9 @@ def begin():
     _write_state(s)
     for w in _wake_lines():
         print(w)
+    line = _brief_line()
+    if line:
+        print(line)
     print("KIT: loop steps are in %s" % (seat_common.KIT_ROOT / "skills" / "seat-start" / "loop.md"))
 
 
@@ -228,7 +251,7 @@ def sleep(poll_s=POLL_S, now_fn=time.time, sleep_fn=time.sleep):
         due = STATE.stat().st_mtime + cad   # counted from the last full tick
     except OSError:
         due = now + cad
-    deadline = min(max(due, now + 120), now + cad)
+    deadline = min(max(due, now + 120), now + cad, _brief_wake(now))
     import wakes
     wakes.set_root(ROOT)
     while True:

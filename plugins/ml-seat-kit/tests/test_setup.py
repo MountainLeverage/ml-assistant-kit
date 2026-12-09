@@ -8,6 +8,7 @@ import sys
 import tempfile
 import unittest
 from contextlib import redirect_stdout
+from unittest import mock
 
 from tests import _helpers
 import seat_common
@@ -210,6 +211,46 @@ class Plugin(unittest.TestCase):
             s._claude = orig
         self.assertTrue(str(cm.exception).startswith("Stopped at step 4: "))
         self.assertIn("What to do:", str(cm.exception))
+
+
+class UnlistableFolder(unittest.TestCase):
+    """Round 6 (guardian minor 6): a desktop or Startup folder that is there but cannot be listed never stops a start.
+    The shortcut steps are best effort, so they give their existing "not made" or "could not be checked" answer."""
+
+    def setUp(self):
+        self.td = tempfile.TemporaryDirectory()
+        self.tmp = _helpers.real(self.td)
+        self.folder = self.tmp / "desk"
+        self.folder.mkdir()
+        self.kh = self.tmp / "kit"
+        self.kh.mkdir()
+        (self.kh / s.START_FILE).write_text("# the kit's start file\n", encoding="utf-8")
+
+    def tearDown(self):
+        self.td.cleanup()
+
+    def unlistable(self):
+        def refuse(path):
+            raise PermissionError(13, "Access is denied", str(path))
+        return mock.patch.object(pathlib.Path, "iterdir", refuse)
+
+    def test_make_shortcut_says_not_made(self):
+        with self.unlistable():
+            ok, msg, lnk = s.make_shortcut(self.folder, "Max", self.kh, self.tmp, sys.executable)
+        self.assertEqual((ok, lnk), (False, None))
+        self.assertEqual(msg, "not made (the desktop folder could not be read (PermissionError))")
+
+    def test_make_shortcut_with_its_shortcut_there_says_could_not_be_checked(self):
+        (self.folder / "Max.lnk").write_bytes(b"made up")
+        with self.unlistable():
+            ok, msg, lnk = s.make_shortcut(self.folder, "Max", self.kh, self.tmp, sys.executable, where="Startup")
+        self.assertEqual((ok, lnk), (None, self.folder / "Max.lnk"))
+        self.assertEqual(msg, "could not be checked (the Startup folder could not be read (PermissionError))")
+        self.assertEqual((self.folder / "Max.lnk").read_bytes(), b"made up")
+
+    def test_signin_shortcut_gone_decides_nothing(self):
+        with self.unlistable():
+            self.assertIs(s.signin_shortcut_gone(self.folder, "Max", self.kh), False)
 
 
 class Marker(unittest.TestCase):

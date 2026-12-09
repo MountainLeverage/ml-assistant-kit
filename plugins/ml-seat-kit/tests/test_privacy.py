@@ -15,7 +15,7 @@ import tempfile
 import unittest
 
 KIT = pathlib.Path(__file__).resolve().parent.parent
-TEXT_SUFFIXES = {".py", ".md", ".json", ".cmd", ".ps1", ".txt", ""}
+TEXT_SUFFIXES = {".py", ".md", ".json", ".cmd", ".ps1", ".txt", ".yaml", ".yml", ""}
 PRIVATE_WORDS = pathlib.Path(__file__).resolve().parent / "private_words.txt"
 
 _W = [

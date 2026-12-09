@@ -1,9 +1,18 @@
 r"""Steps 4 and 5 of the assistant launcher: add the kit to Claude, then set up (or check) the seat folder.
 
-Run by Assistant.cmd and Assistant.ps1 every time; running it again is safe (it is how the person starts each day).
+Run by Assistant.cmd, Assistant.ps1 and start.py (the start from the shortcut, 0.1.8) every time; running it again is
+safe (it is how the person starts each day).
 
     python -I seat_setup.py --claude <claude.exe> --kit-home <folder> [--seat-home <folder>] [--desktop <folder>]
-                            [--ask] [--no-plugin] [--no-tests]
+                            [--startup <folder>] [--ask] [--no-plugin] [--no-tests]
+
+Since 0.1.8 a shortcut of the kit's opens the real python.exe the launcher saved in python.txt with
+-I <kit-home>\start.py (written here from scripts/start_stub.py), never a batch file; see make_shortcut. With no usable
+python.exe no shortcut is made, and the Command Prompt line is printed and kept in the seat's config (start_line); with
+no launcher copy in the kit home either, start.py's words are printed and start_line stays empty (round 5).
+Start at sign-in (one more shortcut in the Startup folder) is turned on and off by the seat-start skill:
+
+    python -I seat_setup.py signin on|off [--seat <folder>] [--kit-home <folder>] [--startup <folder>]
 
   --kit-home   the folder holding kits\<version>\ (each expanded kit; kit.txt names the one in use, see
                kit_place.py), send_gate.py (the gate's fixed address), market.txt and last-seat.txt
@@ -12,7 +21,8 @@ Run by Assistant.cmd and Assistant.ps1 every time; running it again is safe (it 
   --ask        ask the three questions again (names and leadership); nothing else is reset
   SEAT_ANSWERS="<name>|<assistant name>|<leadership, comma separated>" answers the questions without typing (tests)
 
-What it writes, and only there: the seat folder, <kit-home>\last-seat.txt, one desktop shortcut, and (through the
+What it writes, and only there: the seat folder, <kit-home>\last-seat.txt and <kit-home>\start.py, one desktop
+shortcut (and the sign-in one when the person asked for it), and (through the
 `claude plugin` commands only) the person's own Claude config. It never writes an allow rule or any permission
 grant. It never overwrites the ledger, open items, corrections, senders, decisions or wakes.
 
@@ -24,7 +34,8 @@ Adopt mode puts the kit onto a folder the person ALREADY uses for an assistant, 
                                   --claude <claude.exe> --kit-home <folder> [--seat-home <folder>] [--launcher <file>]
 
   --check  prints, file by file, what the real run would do; writes nothing in the folder and makes no plugin call
-  --undo   puts back the files adopt changed (from its backup) and removes the files it made, if still unchanged
+  --undo   puts back the files adopt changed (from its backup) and removes the files it made, if still unchanged;
+           it also deletes the Slack bot's token file, .seat\\slack_bot.json, as remove does (round 4)
 
 It keeps her folder, her name, her CLAUDE.md (one fenced hard-limits block appended) and her own launcher (a file
 named assistant.cmd or assistant.ps1 is never created, replaced, renamed or deleted). Before any write it copies
@@ -70,6 +81,7 @@ import time
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import seat_common  # noqa: E402
 import kit_place  # noqa: E402
+import send_gate  # noqa: E402
 
 KIT = seat_common.KIT_ROOT
 MARKETPLACE = "seat-kit"
@@ -92,13 +104,42 @@ DENY = [   # second layer behind the send gate: the known connector send tools, 
     "mcp__claude_ai_Google_Calendar__update_event",
     "mcp__claude_ai_Google_Calendar__delete_event",
 ]
+SLACK_TOOL = "mcp__claude_ai_Slack__"
+SLACK_DENY = [SLACK_TOOL + t for t in send_gate.SLACK_WRITES]   # the Slack connector's write tools, since 0.1.8 r1
+BOT_DENY = [   # the Slack bot's token file (.seat/slack_bot.json, scripts/slack_dm.py), since 0.1.8. ONE LAYER, not a
+               # wall: the shell rules match the command's text, so another spelling of the path gets past them (a
+               # backslash glob such as .seat\*, a cd into .seat first, another letter case). The assistant may run
+               # the bot, never read its file. No backslash in a rule: Claude Code may read one as an escape. Since
+               # round 1 the file holds the token locked with Windows DPAPI, never the token itself, and the Read
+               # and Edit rules end in * so they cover the .new file a failed save could leave. No Write( rule
+               # (round 3): Claude Code 2.1.340 warned at load that a Write(path) rule is never matched by its file
+               # permission checks, and that Edit(path) rules cover every file-editing tool, the Write tool included.
+               # Claude Code applies Read rules to its Grep and Glob tools as well (best effort, in its own docs), and
+               # documents no path form for a Grep or Glob rule, so none is written (a bare one would refuse every
+               # search).
+    "Read(**/.seat/slack_bot.json*)",
+    "Edit(**/.seat/slack_bot.json*)",
+    "Bash(*slack_bot*)",
+    "PowerShell(*slack_bot*)",
+    "Bash(*.seat/*)",
+    "PowerShell(*.seat/*)",
+]
+DENY += SLACK_DENY + BOT_DENY
+BOT_FILES = [".seat/slack_bot.json", "state/slack_dm.json"]   # hers once made (the token, the fallback line's marks)
 FIRST_PROMPT = "Start my assistant: run the seat-start skill."
 # The send gate lives in the seat's own settings, not the plugin's hooks.json: only here can the hook name the absolute
 # Python the launcher found, so a session started without the launcher (no Python on PATH) still runs it. Exec form
 # (command + args) has no shell, so cmd, PowerShell and Git Bash all see the same argv, spaces included. onFailure
 # "block": if that Python is gone, the tool call is blocked, not let through. Only seat sessions carry this hook.
 GATE_MATCHER = ("mcp__.*([Ss]end|SEND|[Rr]eply|REPLY|[Ff]orward|FORWARD|[Rr]espond|RESPOND|[Rr]svp|RSVP|[Ee]vent|EVENT"
-                "|[Ii]nvit|INVIT|[Mm]eeting|MEETING|[Aa]ppointment|APPOINTMENT).*")
+                "|[Ii]nvit|INVIT|[Mm]eeting|MEETING|[Aa]ppointment|APPOINTMENT|"
+                + "|".join(send_gate.SLACK_WRITES) + ").*")   # since 0.1.8 round 1: each Slack connector write tool
+RULES_ADDED = ("   %d new safety rules from this kit version were added to your assistant's settings "
+               "(.claude\\settings.json); your own rules were not changed.")
+SHORTCUT_FALLBACK_IF = "   If this shortcut ever stops working (for example, Python was moved or removed), "
+SHORTCUT_FALLBACK_SAID = SHORTCUT_FALLBACK_IF + "open a Command Prompt, type this line and press Enter:"
+SIGNIN_GONE = ("   The sign-in shortcut %s was deleted, so your assistant no longer starts when you sign in to Windows. "
+               "To turn that back on, say: start at sign-in.")   # round 4: a person's deletion wins
 
 
 # ---------------------------------------------------------------- one spelling per folder
@@ -410,14 +451,16 @@ def write_claude_md(seat, cfg, refresh):
     return "kept"
 
 
-def write_settings(seat, gate):
+def write_settings(seat, gate, added_out=None):
     """The seat's project settings: deny rules and the one send gate hook. Adds missing deny entries and replaces only
     the kit's own gate entry; never removes her entries or allows anything. A file it cannot read stops setup: a seat
-    without its gate must not open."""
+    without its gate must not open. added_out, when given, gets the deny rules added to a file that was already there
+    (an upgrade), so setup can say so in one line (RULES_ADDED)."""
     path = seat / ".claude" / "settings.json"
     path.parent.mkdir(exist_ok=True)
+    existed = path.exists()
     try:
-        data = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+        data = json.loads(path.read_text(encoding="utf-8")) if existed else {}
         perms = data.setdefault("permissions", {})
         deny = perms.setdefault("deny", [])
         pre = data.setdefault("hooks", {}).setdefault("PreToolUse", [])
@@ -433,6 +476,8 @@ def write_settings(seat, gate):
     deny.extend(added)
     pre[:] = hooks
     path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8", newline="\n")
+    if existed and added_out is not None:
+        added_out.extend(added)
     return "written"
 
 
@@ -467,27 +512,219 @@ def desktop_folder(override=None):
         return None
 
 
-def make_shortcut(desktop, target, seat_name, workdir):
-    """One .lnk to the launcher copy in the kit folder. Best effort: (made, message)."""
-    if desktop is None or not desktop.is_dir():
-        return False, "not made (no desktop folder found)"
-    if not pathlib.Path(target).is_file():
-        return False, "not made (no launcher copy in the kit folder yet)"
-    lnk = desktop / ("%s.lnk" % seat_name)
-    if lnk.exists():
-        return True, "already there"
+# ---------------------------------------------------------------- the kit's shortcuts (0.1.8: never a batch file)
+# A shortcut that opened <kit home>\Assistant.cmd was blocked on a PC with Smart App Control: that copy keeps the
+# downloaded file's internet mark. The kit removes no internet mark and changes no Windows security setting; Smart
+# App Control's verdict on the downloaded launcher itself is unchanged. A shortcut of the kit's now opens the REAL
+# python.exe the launcher saved in python.txt, with -I <kit home>\start.py: a small file the kit
+# writes itself from scripts/start_stub.py, which runs scripts/start.py of the kit named in kit.txt. The shortcut's
+# target stays the same through every kit update. No usable python.exe: no shortcut, and the Command Prompt line.
+
+START_FILE = "start.py"
+# Round 5 (guardian N2): the Startup shortcut, and only it, passes this to start.py, so a start at sign-in never
+# downloads or places a kit (unattended, at every sign-in); it starts the kit already in place. A start the person
+# makes by hand (the desktop shortcut, the Command Prompt line) still looks for a newer kit, as in 0.1.7.
+NO_UPDATE = "--no-update"
+SHORTCUT_DESCRIPTION = "Start your assistant"
+STARTUP_REG = r"Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders"
+
+
+def ensure_start_file(kit_home, kit=None):
+    """<kit home>\\start.py is this kit's start_stub.py; replaced only when different. Best effort: a start file that
+    cannot be written means no shortcut is made (make_shortcut says so)."""
+    stub = pathlib.Path(kit_home) / START_FILE
+    try:
+        data = (pathlib.Path(kit or KIT) / "scripts" / "start_stub.py").read_bytes()
+        if not stub.is_file() or stub.read_bytes() != data:
+            kit_place.write_file(stub, data)
+    except OSError:
+        pass
+    return stub
+
+
+def usable_python(kit_home):
+    """(the python.exe the launcher saved in python.txt, None) when a shortcut may point at it, else (None, why).
+    Never a Microsoft Store one (under WindowsApps, an alias), never a link, never anything not named python.exe."""
+    txt = pathlib.Path(kit_home) / "python.txt"
+    try:
+        raw = txt.read_bytes()
+    except OSError:
+        raw = b""
+    try:
+        saved = raw.decode("utf-8")
+    except UnicodeDecodeError:
+        saved = raw.decode("oem" if os.name == "nt" else "latin-1", "replace")
+    saved = saved.strip().strip('"')
+    if not saved:
+        return None, "no Python was saved by the launcher in %s" % txt
+    if pathlib.PureWindowsPath(saved).name.lower() != "python.exe":
+        return None, "the Python the launcher saved (%s) is not python.exe" % saved
+    if any(p.lower() == "windowsapps" for p in pathlib.PureWindowsPath(saved).parts):
+        return None, ("the Python the launcher saved (%s) is a Microsoft Store one, which a shortcut never points at"
+                      % saved)
+    if not os.path.isabs(saved) or not os.path.isfile(saved):
+        return None, "the Python the launcher saved (%s) is not there" % saved
+    try:
+        if getattr(os.lstat(saved), "st_file_attributes", 0) & 0x400:        # FILE_ATTRIBUTE_REPARSE_POINT
+            return None, "the Python the launcher saved (%s) is a link, not a real python.exe" % saved
+    except OSError:
+        return None, "the Python the launcher saved (%s) is not there" % saved
+    return saved, None
+
+
+def start_line(kit_home, python):
+    """The Command Prompt line that opens the assistant: Python with the kit's start file, or, with no usable Python,
+    the launcher's own copy in the kit home (it finds or installs what is missing). Round 5: None when that copy is not
+    there either; the caller then says start.py's words (start.command_prompt_todo), never a line naming a missing file."""
+    if python:
+        return '"%s" -I "%s"' % (python, pathlib.Path(kit_home) / START_FILE)
+    launcher = pathlib.Path(kit_home) / "Assistant.cmd"
+    return '"%s"' % launcher if launcher.is_file() else None
+
+
+def fallback_line(kit_home):
+    """Round 4: the line kept as shortcut_fallback, only when the launcher's own copy <kit home>\\Assistant.cmd is
+    there to be typed; None when it is not (setup then says start.py's words, start.command_prompt_todo)."""
+    return start_line(kit_home, None)
+
+
+def no_line_words(kit_home):
+    """Round 5: start.py's own words for a start with no line to type (no usable Python, no launcher copy)."""
+    import start
+    return start.command_prompt_todo(str(kit_home))
+
+
+def signin_shortcut_gone(folder, seat_name, kit_home):
+    """Round 4: True when start at sign-in is on but no shortcut of the kit's is left in the Startup folder: the person
+    deleted it by hand. Known by its name first, then by its target (a renamed assistant keeps its old one). False
+    when the folder is not known or cannot be read: nothing is decided for her then."""
+    if folder is None or not pathlib.Path(folder).is_dir():
+        return False
+    if (pathlib.Path(folder) / ("%s.lnk" % seat_name)).exists():
+        return False
+    try:
+        if not any(p.suffix.lower() == ".lnk" for p in pathlib.Path(folder).iterdir()):
+            return True
+    except OSError:   # round 6: a folder that cannot be listed decides nothing
+        return False
+    found, err = read_lnks(folder)
+    return not err and not any(kit_shortcut_kind(t, a, kit_home) for _, t, _, a, _ in found)
+
+
+def startup_folder(override=None):
+    """The person's Startup folder (shell:startup: Windows' own record of it, in the registry), or None when Windows
+    does not say. An empty override means the real one; SEAT_STARTUP is the tests' switch, as SEAT_DESKTOP is the
+    launcher's. The kit names no place under the profile's application data itself (tests/test_privacy.py)."""
+    if override and override.strip():
+        return pathlib.Path(override.strip())
+    if os.environ.get("SEAT_STARTUP"):
+        return pathlib.Path(os.environ["SEAT_STARTUP"])
+    if os.name == "nt":
+        try:
+            import winreg
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, STARTUP_REG) as k:
+                value = os.path.expandvars(winreg.QueryValueEx(k, "Startup")[0])
+            if value and "%" not in value:
+                return pathlib.Path(value)
+        except (OSError, TypeError):
+            pass
+    return None
+
+
+def kit_shortcut_kind(target, args, kit_home):
+    """'old' for the launcher copy <kit home>\\Assistant.cmd (up to 0.1.7), 'new' for python.exe with only
+    <kit home>\\start.py (0.1.8; the sign-in one also --no-update), None for anything else: a shortcut is the kit's by
+    its target, never by its name."""
+    if not target:
+        return None
+    kh = pathlib.Path(kit_home)
+    if _same(target, kh / "Assistant.cmd"):
+        return "old"
+    if pathlib.PureWindowsPath(target).name.lower() == "python.exe":
+        rest = [w for w in _words(args) if w not in ("-I", NO_UPDATE)]   # round 5: the sign-in one's flag is the kit's
+        if len(rest) == 1 and _same(rest[0], kh / START_FILE):
+            return "new"
+    return None
+
+
+def _words(args):
+    return [a or b for a, b in re.findall(r'"([^"]*)"|(\S+)', args or "")]
+
+
+def read_lnks(folder):
+    """([(lnk, target, description, arguments, working folder)] for each .lnk in the folder, None) or (None, why),
+    read the way remove reads them (seat_remove.read_shortcuts). Read only."""
+    import seat_remove
+    return seat_remove.read_shortcuts(folder)
+
+
+def _write_lnk(lnk, python, args, workdir):
     ps = ("$s = (New-Object -ComObject WScript.Shell).CreateShortcut($env:SEAT_LNK); "
-          "$s.TargetPath = $env:SEAT_TARGET; $s.WorkingDirectory = $env:SEAT_WORKDIR; "
-          "$s.Description = 'Start your assistant'; $s.Save()")
-    env = dict(os.environ, SEAT_LNK=str(lnk), SEAT_TARGET=str(target), SEAT_WORKDIR=str(workdir))
+          "$s.TargetPath = $env:SEAT_TARGET; $s.Arguments = $env:SEAT_ARGS; $s.WorkingDirectory = $env:SEAT_WORKDIR; "
+          "$s.Description = '%s'; $s.Save()" % SHORTCUT_DESCRIPTION)
+    env = dict(os.environ, SEAT_LNK=str(lnk), SEAT_TARGET=str(python), SEAT_ARGS=args, SEAT_WORKDIR=str(workdir))
     try:
         r = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", ps],
-                           capture_output=True, text=True, timeout=60, env=env)
+                           capture_output=True, text=True, timeout=60, env=env, stdin=subprocess.DEVNULL)
     except (OSError, subprocess.TimeoutExpired) as e:
-        return False, "not made (%s)" % type(e).__name__
-    if r.returncode != 0 or not lnk.exists():
-        return False, "not made (%s)" % _last(r.stderr)
-    return True, "made"
+        return type(e).__name__
+    if r.returncode != 0 or not pathlib.Path(lnk).exists():
+        return _last(r.stderr)
+    return None
+
+
+def make_shortcut(folder, seat_name, kit_home, workdir, python, where="desktop"):
+    """<folder>\\<seat name>.lnk opening python.exe -I <kit home>\\start.py in the seat folder. Each shortcut of the
+    kit's already in the folder (known by its target: the old launcher copy, or an older Python) is brought to that
+    target in place; one of her own is never changed. Best effort: (ok, message, the shortcut or None). ok is None
+    when the folder's shortcuts could not be read but <seat name>.lnk is there: left as it is, not checked."""
+    if folder is None or not pathlib.Path(folder).is_dir():
+        return False, "not made (no %s folder found)" % where, None
+    stub = pathlib.Path(kit_home) / START_FILE
+    if not stub.is_file():
+        return False, "not made (no start file in the kit folder yet)", None
+    folder = pathlib.Path(folder)
+    args = '-I "%s"' % stub + (" " + NO_UPDATE if where == "Startup" else "")   # round 5: only the sign-in one
+    lnk = folder / ("%s.lnk" % seat_name)
+    found = []
+    try:
+        listed = any(p.suffix.lower() == ".lnk" for p in folder.iterdir())
+    except OSError as e:   # round 6: a folder that cannot be listed is answered like one whose shortcuts cannot be read
+        err = "the %s folder could not be read (%s)" % (where, type(e).__name__)
+        if lnk.exists():
+            return None, "could not be checked (%s)" % err, lnk
+        return False, "not made (%s)" % err, None
+    if listed:
+        found, err = read_lnks(folder)
+        if err and lnk.exists():   # round 4: ok None, so the caller keeps what it saved about this shortcut
+            return None, "could not be checked (%s)" % err, lnk
+        if err:
+            return False, "not made (%s)" % err, None
+    foreign, mine, updated = None, False, []
+    for l, target, _, a, wd in found:
+        kind = kit_shortcut_kind(target, a, kit_home)
+        here = l.name.lower() == lnk.name.lower()
+        if kind is None:
+            if here:
+                foreign = "not made: %s is a shortcut of your own (it opens %s), so it was left as it is" % (
+                    lnk, target or "nothing")
+            continue
+        mine = mine or here
+        same = kind == "new" and _same(target, python) and wd and _same(wd, workdir)
+        if same and (NO_UPDATE in _words(a)) == (where == "Startup"):
+            continue
+        why = _write_lnk(l, python, args, workdir)
+        if why:
+            return False, "%s could not be updated (%s)" % (l, why), None
+        updated.append("%s updated" % l if same else "%s updated to start with Python" % l)   # round 5: the flag only
+    if foreign:
+        return False, "; ".join([foreign] + updated), None
+    if mine:
+        return True, "; ".join(updated) or "already there", lnk
+    why = _write_lnk(lnk, python, args, workdir)
+    if why:
+        return False, "; ".join(["not made (%s)" % why] + updated), None
+    return True, "; ".join(["made"] + updated), lnk
 
 
 # ---------------------------------------------------------------- the self tests
@@ -1202,7 +1439,8 @@ def setup_seat(args):
     made = seed_state(seat)
     claude_md = write_claude_md(seat, cfg, refresh)
     ensure_gate_file(args.kit_home, 5)
-    settings = write_settings(seat, gate_hook(sys.executable, args.kit_home))
+    rules_added = []
+    settings = write_settings(seat, gate_hook(sys.executable, args.kit_home), rules_added)
     notes = []
     if cfg.get("tests_passed_for") != kit_version() and not args.no_tests:
         ok, tail = run_self_tests(args.kit_home)
@@ -1215,16 +1453,55 @@ def setup_seat(args):
     if not ok:
         raise Stop(5, "the check loop did not answer (%s)" % (line or "no output"),
                    "send this line to whoever set up your assistant")
-    made_lnk, lnk_msg = make_shortcut(desktop_folder(args.desktop), pathlib.Path(args.kit_home) / "Assistant.cmd",
-                                      cfg["seat_name"], pathlib.Path(args.kit_home))
+    kh = pathlib.Path(long_path(args.kit_home))
+    ensure_start_file(kh)
+    py, why_py = usable_python(kh)
+    lnk, checked = None, True
+    if py is None:   # a shortcut already there (the kit's old one too) is left: removing it would leave nothing
+        lnk_msg = ("not made (%s); any shortcut already on your desktop was left as it is, so if it does not open "
+                   "your assistant, use the line below" % why_py)
+    else:
+        ok, lnk_msg, lnk = make_shortcut(desktop_folder(args.desktop), cfg["seat_name"], kh, seat, py)
+        checked = ok is not None   # round 4: not read, but there: what was saved about it is kept
     # ASCII only (name and folder leaf), so cmd's code page cannot garble it; the launcher joins the leaf to seat-home.
     (pathlib.Path(args.kit_home) / "last-seat.txt").write_text("%s|%s\n" % (cfg["seat_name"], seat.name),
                                                                encoding="ascii", errors="replace")
     notes.append("desktop shortcut %s" % lnk_msg)
+    signin_gone = None
+    if cfg.get("start_at_signin"):
+        sfolder = startup_folder(getattr(args, "startup", None))
+        if signin_shortcut_gone(sfolder, cfg["seat_name"], kh):   # round 4: deleted by hand, so not made again
+            cfg["start_at_signin"] = False
+            signin_gone = pathlib.Path(sfolder) / ("%s.lnk" % cfg["seat_name"])
+        elif py is not None:
+            notes.append("sign-in shortcut %s" % make_shortcut(sfolder, cfg["seat_name"], kh, seat, py,
+                                                               where="Startup")[1])
+    # round 3: the line to use if the shortcut ever stops working (Python moved or removed): the launcher's own copy,
+    # which finds or installs what is missing. Kept in the seat's record (SKILL.md "How to open me next time").
+    # Round 4: only when that copy is there (fallback_line)
+    cfg.update(kit_home=str(kh), start_line=start_line(kh, py))
+    if checked:
+        cfg.update(shortcut=str(lnk) if lnk else None, shortcut_fallback=fallback_line(kh) if lnk else None)
+    seat_common.save_config(seat, cfg)
     if made:
         notes.append("%d new files" % len(made))
     notes += ["%s %s" % (k, v) for k, v in (("CLAUDE.md", claude_md), ("settings", settings)) if v != "kept"]
     say("done (%s; %s)" % (long_path(seat), "; ".join(notes)))
+    if rules_added:
+        say(RULES_ADDED % len(rules_added))
+    if signin_gone:
+        say(SIGNIN_GONE % signin_gone)
+    if lnk is None and not cfg["start_line"]:   # round 5: no line names a missing launcher copy
+        say("   To open your assistant next time, " + no_line_words(kh))
+    elif lnk is None:
+        say("   To open your assistant next time, open a Command Prompt, type this line and press Enter:")
+        say("      %s" % cfg["start_line"])
+    elif "updated to start with Python" in lnk_msg and cfg.get("shortcut_fallback"):   # the move: where to turn
+        say(SHORTCUT_FALLBACK_SAID)
+        say("      %s" % cfg["shortcut_fallback"])
+    elif "updated to start with Python" in lnk_msg:    # round 4: no launcher copy in the kit folder: start.py's words
+        import start
+        say(SHORTCUT_FALLBACK_IF + start.command_prompt_todo(str(kh)))
     if not cfg.get("first_run_done"):
         say(CHECKLIST.rstrip("\n"))
     return seat, cfg
@@ -1543,7 +1820,9 @@ def print_check(folder, args, plan):
             say("A real run would only bring the send gate up to date in %s, after copying it to %s\\<date-time>\\:"
                 % (w(SETTINGS_REL), w(str(BACKUPS))))
             for d in plan["added"]:
-                say("    deny rule: %s" % d)
+                say("    deny rule: %s%s" % (d, " (the Slack bot's token file, new in 0.1.8)" if d in BOT_DENY else
+                                         " (a Slack connector tool that posts or changes Slack, new in 0.1.8)"
+                                         if d in SLACK_DENY else ""))
             if plan["gate_action"] != "keep":
                 say("    send gate hook: run with %s (the Python or the kit folder changed)" % sys.executable)
     else:
@@ -1816,7 +2095,7 @@ def undo_adopt(args):
                         "%s is gone, so nothing was put back. The copy from before adopt is %s" % (path, saved))
         for c in man.get("created", []):
             rel = c["path"]
-            if rel == MARKER_REL:
+            if rel == MARKER_REL or rel in BOT_FILES:     # the bot's files are handled below, never by a manifest
                 continue
             path = _guard(folder, rel)
             now = _file_sha(path)
@@ -1837,6 +2116,25 @@ def undo_adopt(args):
             done.append("removed the marker %s (a copy is kept in %s)" % (_win(MARKER_REL), newest))
         else:
             left.append("%s is not an adopt marker, so it was left in place" % marker)
+    # round 4: the bot's token goes, as remove deletes it: the settings put back have no rule that guards it, no gate
+    token = folder / _win(BOT_FILES[0])
+    gone = []
+    for p in (token, token.with_name(token.name + ".new")):
+        if not p.is_file():
+            continue
+        try:
+            p.unlink()
+            gone.append(str(p))
+        except OSError as e:
+            left.append("%s (the token of your assistant's own Slack bot) could not be deleted (Windows said: %s). "
+                        "Delete that file by hand" % (p, kit_place.said(e)))
+    if gone:
+        done.append("deleted the token of your assistant's own Slack bot (%s): undo takes away the rules that kept "
+                    "your assistant from reading it. The bot itself stays in Slack until you delete the app at "
+                    "api.slack.com/apps" % ", ".join(gone))
+    if (folder / BOT_FILES[1]).exists():   # made after adopt, by the loop: hers, never removed by undo
+        left.append("%s is yours (the note of when the Slack line was last said, made after adopt), so it was left "
+                    "in place" % (folder / _win(BOT_FILES[1])))
     for bdir, man in backups:
         for d in sorted(man.get("created_dirs", []), key=len, reverse=True):
             if d in (".seat", ".seat/backup"):
@@ -1954,9 +2252,83 @@ def selftest_main(argv):
     return 1
 
 
+def signin_main(argv):
+    """Start at sign-in, on or off (0.1.8). Run by the seat-start skill from the seat folder when the person answers
+    the first-run question or says "start at sign-in" / "stop starting at sign-in". On: one shortcut in the Startup
+    folder, the same as the desktop one but ending in --no-update (round 5: a start at sign-in never downloads a kit).
+    Off: every shortcut there whose target is the kit's (never by its name)."""
+    ap = argparse.ArgumentParser(prog="seat_setup.py signin")
+    ap.add_argument("what", choices=["on", "off"])
+    ap.add_argument("--seat", default=os.getcwd())
+    ap.add_argument("--kit-home", default=None)
+    ap.add_argument("--startup", nargs="?", const="", default=None)
+    args = ap.parse_args(argv)
+    seat = pathlib.Path(args.seat)
+    if not (seat / seat_common.MARKER).is_file():
+        say("Not done: %s is not your assistant's folder, so nothing was changed." % seat)
+        return 1
+    cfg = seat_common.load_config(seat)
+    if cfg.get("adopted"):
+        say("Not done: your assistant was set up on a folder of your own and starts the way it always has, so the kit "
+            "makes no shortcut for it.")
+        return 1
+    kh = args.kit_home or cfg.get("kit_home")
+    if not kh:
+        say("Not done: the kit folder is not known yet. Close this window, start your assistant once more, then ask "
+            "again.")
+        return 1
+    kh = pathlib.Path(kh)
+    folder = startup_folder(args.startup)
+    if args.what == "on":
+        py, why = usable_python(kh)
+        if py is None and start_line(kh, None) is None:   # round 5: no line names a missing launcher copy
+            say("Not done: %s, so no sign-in shortcut was made. To start your assistant, %s" % (why, no_line_words(kh)))
+            return 1
+        if py is None:
+            say("Not done: %s, so no sign-in shortcut was made. Your assistant can still be started from a Command "
+                "Prompt with this line: %s" % (why, start_line(kh, None)))
+            return 1
+        ensure_start_file(kh)
+        ok, msg, lnk = make_shortcut(folder, cfg.get("seat_name") or seat.name, kh, seat, py, where="Startup")
+        if not ok:
+            say("Not done: the sign-in shortcut %s." % (msg if ok is None else "was " + msg))
+            return 1
+        cfg["start_at_signin"] = True
+        seat_common.save_config(seat, cfg)
+        say("Done: your assistant now starts when you sign in to Windows (the shortcut %s). To stop that, say: stop "
+            "starting at sign-in." % lnk)
+        return 0
+    found, err = read_lnks(folder) if folder is not None else (None, "Windows did not say where your Startup folder is")
+    if err:
+        say("Not done: %s, so nothing was changed." % err)
+        return 1
+    gone = []
+    for lnk, target, _, a, _ in found:
+        if kit_shortcut_kind(target, a, kh) and lnk.suffix.lower() == ".lnk" and _same(lnk.parent, folder):
+            try:
+                os.remove(str(lnk))
+            except FileNotFoundError:
+                continue
+            except OSError as e:
+                say("Not done: the sign-in shortcut %s could not be deleted (Windows said: %s)."
+                    % (lnk, kit_place.said(e)))
+                return 1
+            gone.append(str(lnk))
+    cfg["start_at_signin"] = False
+    seat_common.save_config(seat, cfg)
+    if gone:
+        say("Done: your assistant no longer starts when you sign in to Windows (deleted: %s)." % ", ".join(gone))
+    else:
+        say("Done: your assistant does not start when you sign in to Windows (no shortcut of the kit's is in %s)."
+            % folder)
+    return 0
+
+
 def main(argv=None):
     seat_common.utf8_stdout()
     argv = list(sys.argv[1:] if argv is None else argv)
+    if argv and argv[0] == "signin":
+        return signin_main(argv[1:])
     if argv and argv[0] == "adopt":
         return adopt_main(argv[1:])
     if argv and argv[0] == "selftest":
@@ -1969,6 +2341,7 @@ def main(argv=None):
     ap.add_argument("--kit-home", required=True)
     ap.add_argument("--seat-home", default=str(pathlib.Path.home() / "Assistant"))
     ap.add_argument("--desktop", nargs="?", const="", default=None)
+    ap.add_argument("--startup", nargs="?", const="", default=None)
     ap.add_argument("--ask", action="store_true")
     ap.add_argument("--no-plugin", action="store_true")
     ap.add_argument("--no-tests", action="store_true")

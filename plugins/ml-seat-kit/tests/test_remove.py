@@ -118,9 +118,11 @@ class Base(unittest.TestCase):
         self.kh = self.home / "AppData" / "Local" / "seat-kit"
         self.seats = self.home / "Assistant"
         self.desk = self.home / "Desktop"
+        self.start = self.home / "AppData" / "Roaming" / "Microsoft" / "Windows" / "Start Menu" / "Programs" / "Startup"
         self.dl = self.home / "Downloads"
         self.claude = self.home / ".local" / "bin" / "claude.exe"
-        for d in (self.kh, self.desk, self.dl, self.claude.parent, self.home / "AppData" / "Roaming" / "Claude",
+        for d in (self.kh, self.desk, self.start, self.dl, self.claude.parent,
+                  self.home / "AppData" / "Roaming" / "Claude",
                   self.home / ".claude", self.base / "Elsewhere"):
             d.mkdir(parents=True, exist_ok=True)
         self.claude.write_bytes(b"")
@@ -187,7 +189,7 @@ class Base(unittest.TestCase):
     def run_remove(self, *extra, launcher=None, claude=None, kit_home=None, seat_home=None):
         argv = ["remove"] + list(extra) + [
             "--claude", str(claude or self.claude), "--kit-home", str(kit_home or self.kh),
-            "--seat-home", str(seat_home or self.seats), "--desktop", str(self.desk),
+            "--seat-home", str(seat_home or self.seats), "--desktop", str(self.desk), "--startup", str(self.start),
             "--launcher", str(launcher or self.dl / "Assistant.cmd")]
         buf = io.StringIO()
         with redirect_stdout(buf):
@@ -214,8 +216,10 @@ class Check(Base):
                 self.assertIn("Step 4 of 6: looking at what the first install put on this PC ... done", lines)
                 self.assertIn("  1. The kit plugin in Claude Code, if it is there: claude plugin uninstall "
                               "ml-seat-kit@seat-kit, then claude plugin marketplace remove seat-kit", lines)
-                self.assertIn("  2. The desktop shortcut %s (it opens %s)" % (self.desk / "Juniper.lnk",
-                                                                            self.kh / "Assistant.cmd"), lines)
+                # since 0.1.8 the kit's shortcut opens python.exe with the kit's own start file, never a batch file
+                self.assertIn(('  2. The desktop shortcut %s (it opens %s -I "%s")' % (
+                    self.desk / "Juniper.lnk", sys.executable, self.kh / "start.py")).lower(),
+                    [ln.lower() for ln in lines])
                 if extra:
                     self.assertIn("  3. Your assistant's folder %s: DELETED with everything in it, after you type its "
                                   "name (Juniper) to confirm" % seat, lines)
@@ -650,7 +654,8 @@ class RemoveLaunchers(unittest.TestCase):
 
     def launch(self, P, kind, *args, source=None, launcher=None, stdin=None):
         env = _helpers.profile_env(
-            P.home, P.temp, SEAT_HOME=str(P.seats), SEAT_DESKTOP=str(P.desk), SEAT_KIT_SOURCE=str(source or self.zip),
+            P.home, P.temp, SEAT_HOME=str(P.seats), SEAT_DESKTOP=str(P.desk), SEAT_STARTUP=str(P.home / "Startup"),
+            SEAT_KIT_SOURCE=str(source or self.zip),
             # Python's own folder, as a python.org install puts it on PATH: after a remove, python.txt is gone
             PATH=os.pathsep.join([os.path.join(ROOT, "System32"), os.path.join(ROOT, r"System32\WindowsPowerShell\v1.0"),
                                   os.path.dirname(sys.executable)]))

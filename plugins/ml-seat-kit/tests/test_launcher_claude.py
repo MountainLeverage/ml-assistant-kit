@@ -71,8 +71,14 @@ class ClaudeLookup(unittest.TestCase):
                            text=True, timeout=120, env=self.env(), stdin=subprocess.DEVNULL)
         return r.stdout.strip()
 
+    def run_start(self):
+        """start.py's lookup (0.1.8, the start from the shortcut), in this process, on the same environment."""
+        import start
+        found, where = start.find_claude(self.env())
+        return "%s|%s" % (where or "", found or "")
+
     def both(self):
-        return self.run_cmd(), self.run_ps1()
+        return self.run_cmd(), self.run_ps1(), self.run_start()
 
     def assertFound(self, out, label, path):
         """'label|path', the path compared after normalizing both sides: `where` and Get-Command give the long
@@ -101,7 +107,8 @@ class ClaudeLookup(unittest.TestCase):
             self.assertFound(out, "on PATH", exe)
 
     def test_none_found(self):
-        cmd_out, ps_out = self.both()
+        cmd_out, ps_out, start_out = self.both()
+        self.assertEqual(start_out, "|")
         self.assertTrue(cmd_out.startswith("|") and cmd_out.endswith(r"\.local\bin\claude.exe"), cmd_out)
         self.assertEqual(ps_out, "|")
 

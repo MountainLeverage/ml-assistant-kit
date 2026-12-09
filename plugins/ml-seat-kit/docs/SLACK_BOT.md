@@ -1,0 +1,32 @@
+# Your assistant's own Slack bot (optional, about five minutes)
+
+Your assistant is not allowed to post in Slack as you, so its notes stay in its own window. With its own bot, your
+assistant also sends them to you as a direct message, and Slack notifies you. The kit's script only ever messages
+you. The token itself could message anyone in your workspace, so it is a secret. The bot cannot read your Slack, and
+it does not answer if you write to it.
+
+1. Open api.slack.com/apps, click Create New App, then From a manifest, and pick your workspace. Ask your assistant
+   to "show the bot manifest", change "My Assistant" in it to your assistant's name, paste it, then Create.
+2. Click Install to Workspace, then Allow. If the button says "Request to Install" instead, your workspace lets
+   only an admin approve new apps. Clicking it sends the request to your Slack admins. Tell the person who set up
+   your assistant, and wait for the approval before you go on. Nothing breaks while you wait: your assistant keeps
+   working in its window as before.
+3. Open OAuth & Permissions and copy the Bot User OAuth Token (it starts with xoxb-).
+4. Say "set up my bot" to your assistant, in its window, however you start it (the desktop shortcut, or your own
+   launcher if your folder was adopted). It gives you one line: open a Command Prompt (Windows key, type cmd,
+   Enter), paste the line, press Enter, then right-click to paste the token when it asks. The token stays hidden,
+   so you see nothing while you paste; press Enter after the right-click.
+   Then the bot sends you one message in Slack: "Your assistant's bot is set up. Notes from your assistant arrive
+   here." Check Slack now. If it arrived, type yes in the window and press Enter: only then is the bot saved. If it
+   did not arrive, just press Enter: nothing is saved, and you say "set up my bot" again. If Slack would not take
+   that message, nothing is saved, and the window says what Slack said.
+5. Never paste the token into the chat with your assistant. If you do by mistake, open OAuth & Permissions, click
+   Revoke Tokens, install the app again, and use the new token in the Command Prompt window only.
+6. The bot only notifies you by direct message. You cannot message the bot and get an answer: talk to your
+   assistant in its own window.
+
+Where the token is kept: in one file in your assistant's folder, `.seat\slack_bot.json`, locked by Windows so it
+only opens for your Windows user on this PC. Who the bot may message (you) is locked in with it. Your assistant is told never to open it, and its settings refuse the
+usual ways to read it: one layer of protection, not a wall. It defends against ordinary reads, copies and searches,
+not against your own session acting on purpose, so keep the token out of the chat. Removing the assistant deletes that file, and so does undoing adopt. To stop the bot for good, delete the
+app at api.slack.com/apps.

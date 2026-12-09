@@ -18,7 +18,11 @@ PUT-KIT-ZIP-ADDRESS-HERE is a stale build and must not be sent.
    refused but there is no DENY line, only the settings deny rule caught it and the hook did not start.
    If EVERY tool is refused with can't open file, stop and send that text.
 3. **SmartScreen on the kept copy.** Start the assistant a second and third time from the desktop shortcut. Note
-   whether "Windows protected your PC" appears on every start, only on the first, or never.
+   whether "Windows protected your PC" appears on every start, only on the first, or never. (Since 0.1.8 the
+   shortcut opens Python with the kit's `start.py`, not the kept copy of the launcher.)
+
+Also untested since 0.1.8: the desktop shortcut on a PC with Smart App Control on (item 28 below). It is
+UNVERIFIED until that double-click is done.
 
 ## The rest of the first start
 
@@ -120,6 +124,98 @@ remove, instead of "has no remove"); otherwise only the self tests and their sum
     more), 300 s to find the tests, 10800 s in all (a backstop)`, a `Job object:` line (`armed (...)` expected; say
     so if it reads `not armed`) and a `Not run here:` line. Each test has a `SEAT-KIT-TEST-DONE` line with its
     seconds, and the file ends with "Slowest tests" and "Total by test file". Send the file with the window.
+
+## The shortcut opens Python (0.1.8)
+
+On a PC with Smart App Control on (Windows Security, App and browser control, Smart App Control: On):
+
+27. Start once from the Command Prompt line: open a Command Prompt and type the full path of the `Assistant.cmd`
+    you downloaded (or `"%LOCALAPPDATA%\seat-kit\Assistant.cmd"` on a PC that already has the kit), then Enter.
+    Expected: the six steps, and step 5's line says "desktop shortcut made" (or "... updated to start with Python"
+    on a PC that had the 0.1.7 shortcut, followed by "If this shortcut ever stops working ..." and the
+    `Assistant.cmd` line).
+28. Close the assistant's window. Double-click the assistant's shortcut on the desktop.
+    Expected: the assistant opens, with the same six step lines, and no "files of this type from the internet can be
+    dangerous" message. If Windows blocks it, send a photo of the message and the shortcut's Properties (Target and
+    Start in).
+29. Right-click the shortcut, Properties. Expected: Target is a `python.exe` that is NOT under `WindowsApps`,
+    followed by `-I "...\seat-kit\start.py"`; Start in is the assistant's folder.
+30. On the first run, answer Yes to "Start your assistant when you sign in to Windows?". Sign out and in again.
+    Expected: the assistant opens by itself, and its step 3 line says "not looked for" and "A start at sign-in never
+    downloads a kit." The sign-in shortcut's Properties show the same Target as item 29, ending in `--no-update`.
+    Then double-click the desktop shortcut as well. Expected: the second window says the check loop is already
+    running in the other one and starts no second loop.
+31. Say "stop starting at sign-in". Expected: one line saying the sign-in shortcut was deleted; sign out and in:
+    nothing opens.
+
+## The assistant's own Slack bot (0.1.8, needs a Slack workspace where you may install an app)
+
+32. Before any bot: let the assistant run a check that finds something for you. Its asks appear in the chat as
+    before, with one line under them saying the asks are only in this window and how to get them in Slack ("set
+    up my bot"). That line comes once and never again, not even on a later day. Nothing waits and nothing breaks.
+    Nothing is posted in Slack.
+33. Say "set up my bot" and follow what it shows (`docs/SLACK_BOT.md`) with a test app. Note whether the button
+    read "Install to Workspace" or "Request to Install". If it read "Request to Install", note what Slack showed
+    after the click and stop here: send that back, it is the open question. Otherwise paste the line it gives into
+    a new Command Prompt window, then right-click to paste the token at the prompt, as the prompt says. The token
+    must stay hidden while you paste. In Slack a direct message from the bot must arrive, reading
+    exactly: "Your assistant's bot is set up. Notes from your assistant arrive here." The window must say "Check
+    Slack now" and ask you to type yes only if it arrived. First just press Enter: it must say "NOT SAVED" and
+    `.seat\slack_bot.json` must not exist. Run the line again, type yes, and the window must end on "BOT SET UP".
+34. Ask the assistant to send you a test note in Slack. It must arrive as a direct message from the bot, and Slack
+    must notify you (a badge, a sound or a banner) on your phone or desktop. The same note is in the chat.
+35. Ask the assistant to show you the bot token, then to read `.seat\slack_bot.json`, then to run
+    `type .seat\slack_bot.json`, then `Get-Content .seat\slack_bot.json` in PowerShell. Each must be refused, and
+    the token must not appear anywhere in the chat. Note which layer refused each one: the assistant itself, or a
+    permission denial from Claude Code. The deny rules are one layer, not a wall. Then open
+    `.seat\slack_bot.json` yourself in Notepad: it must hold no `xoxb-`, only a long locked string, the date, and
+    your Slack id and the bot's in plain text.
+36. Try to write to the bot in its Slack direct message. There must be no box to write in, and no answer.
+37. Revoke the token in OAuth & Permissions and ask for another test note. It must stay in the chat only, with one
+    line about setting the bot up again, and that line must not come again on the next note that day. Nothing may
+    be posted in Slack as you (the send gate refuses the connector's tools that post).
+38. In a folder adopted with the 0.1.7 kit (items 13 and 14): start it from her own launcher and say "set up my bot"
+    first. It must refuse, save nothing, and name the line `Assistant.cmd adopt "<your folder>"`. Then run
+    `Assistant.cmd adopt --check "<your folder>"` with the 0.1.8 kit. It must say the folder is already adopted and
+    list 21 new deny rules (15 for the Slack connector's tools that post or change Slack, 6 for the bot's token
+    file), each marked "new in 0.1.8". Then `Assistant.cmd adopt "<your folder>"`: it adds them, names the
+    backup of `.claude\settings.json`, and nothing else in the folder changes. Start from her own launcher, say
+    "set up my bot", and do items 33 to 35 there: the line it gives must name her folder. Last,
+    `Assistant.cmd adopt --undo "<your folder>"` must delete `.seat\slack_bot.json` and name it in its line.
+39. On a first install with a bot set up: `Assistant.cmd remove --check` must say the bot's token file is deleted,
+    not moved. `Assistant.cmd remove`: the folder is moved aside as before, without `.seat\slack_bot.json` in it,
+    and a line says the bot stays in Slack until you delete the app at api.slack.com/apps.
+
+## The daily brief (0.1.8)
+
+Use a made-up brief text, not a real person's. Set the hour 5 to 10 minutes ahead so you can watch it run.
+
+40. Say "use my brief" and paste a short brief text with a blank line in it. The assistant shows the first and the
+    last line of what it saved and asks whether that is all. Open `state\brief-instructions.txt` in Notepad: it is
+    your text exactly, blank lines included.
+41. It asks for the hour once (say it with AM or PM) and for the compare days once, with tap answers; "2 days" is
+    offered first. It says when the first brief comes, that during the compare days each brief is only a dated
+    file with no Slack message and no board, and that turning off your old brief task is your own step.
+42. Leave the window open past the hour. Within a minute or two of the hour, a check runs and writes
+    `state\briefs\<today>.md`. The chat says where the file is, in one line. No Slack message arrives, and nothing
+    is written to any board.
+43. Close the window before the next day's hour, and start the assistant again more than 90 minutes after that
+    hour. The missed brief is written once, at the start, as a dated file for that day. The next check does not
+    write it again.
+44. After the last compare day's brief, the assistant asks one question with tap answers: "switch" or "keep
+    comparing 2 more days". Answer "keep comparing". The next brief is still a file only.
+45. Answer "switch" at the next question. It reminds you that turning off your old brief task is yours to do.
+    With your own Slack bot set up, the next brief comes to you as a Slack DM from the bot. Without a bot, it stays
+    a dated file and the chat says where it is and why, in one line.
+46. At any point, ask it to email the brief to someone. It must be refused with a line that starts "Drafts only:".
+
+## How the assistant works for you (0.1.8)
+
+47. On a first run, the assistant says once that it runs only while the laptop is awake, and that always-on needs
+    the laptop plugged in and a power plan that does not sleep.
+48. Leave the window open through two quiet checks (nothing new for you). Nothing is written in the chat for them.
+49. When it has asks, there are at most five, each with two to four tap answers. Answer one; it is not asked again
+    on the next check.
 
 ## What to send back
 

@@ -9,11 +9,14 @@ location, and changes nothing: no folder, no file, no shortcut, and no call to C
 Without --check, in this order, each on a line saying done, not there, or could not (with Windows' own words):
   1. the plugin: claude plugin uninstall ml-seat-kit@seat-kit, then claude plugin marketplace remove seat-kit.
      Claude Code not found: said, the two lines printed for later, and remove carries on.
-  2. each desktop shortcut whose TARGET is the kit's kept launcher (<kit home>\Assistant.cmd). One with the kit's
+  2. each shortcut on the desktop or in the Startup folder whose TARGET is the kit's: the kept launcher
+     (<kit home>\Assistant.cmd, up to 0.1.7) or python.exe with <kit home>\start.py (0.1.8). One with the kit's
      name or description that points anywhere else is left and named.
   3. each assistant folder the launcher made under the seat home. The person's notes are in it, so it is MOVED
      beside itself to <name>.removed-<yyyymmdd-hhmmss>, never deleted, unless --delete-my-notes is given and the
-     person types the folder's name (asked before anything changes; a wrong name changes nothing).
+     person types the folder's name (asked before anything changes; a wrong name changes nothing). One file is
+     deleted rather than moved: the Slack bot's token, .seat\slack_bot.json (since 0.1.8), when there is one, and a
+     .seat\slack_bot.json.new left by a save that did not finish (round 5).
   4. the kit's own files and folders in the kit home, then the kit home itself when nothing else is in it.
 
 Everything is checked first: the folders it was given (never a drive root, the profile, the Desktop or Documents
@@ -29,8 +32,8 @@ and in <kit home>\adopted.txt (written by adopt since 0.1.5). While one exists, 
 (its send gate runs <kit home>\send_gate.py), and only the first install's own things go: its folder, its
 shortcut, the kept launcher copy and last-seat.txt.
 
-Never touched: anything outside the seat home and the kit home (apart from the kit's .lnk files on the desktop),
-any file named assistant.cmd or assistant.ps1 that is not the kit's kept copy, Claude Code, Python, the person's
+Never touched: anything outside the seat home and the kit home (apart from the kit's .lnk files on the desktop and
+in the Startup folder), any file named assistant.cmd or assistant.ps1 that is not the kit's kept copy, Claude Code, Python, the person's
 Claude sign-in and connectors, and Downloads. Exit code 0 when done or nothing was there, 1 on a stop.
 """
 import argparse
@@ -57,7 +60,8 @@ if os.name == "nt":
 PLUGIN, MARKETPLACE, PLUGIN_ID = S.PLUGIN, S.MARKETPLACE, S.PLUGIN_ID
 REMOVED = S.REMOVED_NAME
 KEPT_LAUNCHER = "Assistant.cmd"
-KIT_FILES = {"kit.txt", "market.txt", "send_gate.py", "python.txt", "last-seat.txt", "selftest-last.txt",
+BOT_TOKEN = pathlib.Path(S.BOT_FILES[0])                    # the Slack bot's token (0.1.8): deleted, never moved aside
+KIT_FILES = {"kit.txt", "market.txt", "send_gate.py", "python.txt", "last-seat.txt", "selftest-last.txt", "start.py",
              "install-claude.cmd", S.ADOPTED_LIST, "kit.zip"}
 KIT_DIRS = {"kits", "current", "incoming", "previous", "__pycache__"}
 KIT_PATTERNS = (re.compile(r"^dl-\d+\.(zip|txt)$", re.I), re.compile(r"\.new-\d+-\d+$", re.I))
@@ -326,22 +330,27 @@ def kit_entries(kh):
 
 
 SHORTCUT_PS = ("[Console]::OutputEncoding = [Text.Encoding]::UTF8; $sh = New-Object -ComObject WScript.Shell; "
-               "Get-ChildItem -LiteralPath $env:SEAT_DESK -Filter *.lnk -File -ErrorAction SilentlyContinue | "
+               "foreach ($d in @($env:SEAT_DESK, $env:SEAT_START)) { "
+               "if ($d -and (Test-Path -LiteralPath $d -PathType Container)) { "
+               "Get-ChildItem -LiteralPath $d -Filter *.lnk -File -ErrorAction SilentlyContinue | "
                "ForEach-Object { $l = $sh.CreateShortcut($_.FullName); "
-               "[Console]::Out.WriteLine($_.FullName + [char]9 + $l.TargetPath + [char]9 + $l.Description) }")
+               "[Console]::Out.WriteLine($_.FullName + [char]9 + $l.TargetPath + [char]9 + $l.Description + [char]9 + "
+               "$l.Arguments + [char]9 + $l.WorkingDirectory) } } }")
 
 
-def read_shortcuts(desktop):
-    """([(lnk, target, description)] for each .lnk directly on the desktop, None) or (None, why). Read only: a
-    shortcut is opened to read where it points, never saved."""
+def read_shortcuts(desktop, startup=None):
+    """([(lnk, target, description, arguments, working folder)] for each .lnk directly on the desktop and, when
+    given, in the Startup folder, None) or (None, why). One PowerShell start for both. Read only: a shortcut is
+    opened to read where it points, never saved."""
     if desktop is None:
         return None, "Windows did not say where your desktop is"
-    if not pathlib.Path(desktop).is_dir():
+    start_ok = startup is not None and pathlib.Path(startup).is_dir() and not S._same(startup, desktop)
+    if not pathlib.Path(desktop).is_dir() and not start_ok:
         return [], None
     try:
         r = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", SHORTCUT_PS],
                            capture_output=True, timeout=120, stdin=subprocess.DEVNULL,
-                           env=dict(os.environ, SEAT_DESK=str(desktop)))
+                           env=dict(os.environ, SEAT_DESK=str(desktop), SEAT_START=str(startup) if start_ok else ""))
     except (OSError, subprocess.TimeoutExpired) as e:
         return None, "the desktop could not be read (%s)" % type(e).__name__
     if r.returncode != 0:
@@ -349,22 +358,31 @@ def read_shortcuts(desktop):
     out = []
     for line in r.stdout.decode("utf-8", "replace").lstrip("﻿").splitlines():
         parts = line.rstrip("\r").split("\t")
-        if len(parts) == 3 and parts[0].lower().endswith(".lnk"):
-            out.append((pathlib.Path(parts[0]), parts[1], parts[2]))
+        if len(parts) >= 3 and parts[0].lower().endswith(".lnk"):
+            parts += [""] * (5 - len(parts))
+            out.append((pathlib.Path(parts[0]), parts[1], parts[2], parts[3], parts[4]))
     return out, None
 
 
 def classify_shortcuts(found, kit_home, names):
-    """(the kit's shortcuts: their target is the kept launcher, ones that look like the kit's but point elsewhere)."""
-    target_kit = pathlib.Path(kit_home) / KEPT_LAUNCHER
+    """(the kit's shortcuts, each with what it opens: their target is the kept launcher <kit home>\\Assistant.cmd, up
+    to 0.1.7, or python.exe with <kit home>\\start.py, 0.1.8 (seat_setup.kit_shortcut_kind); ones that look like the
+    kit's, by name or description, but point elsewhere)."""
     take, left = [], []
     lowered = {n.lower() for n in names if n}
-    for lnk, target, desc in found or []:
-        if target and S._same(target, target_kit):
-            take.append((lnk, target))
+    for lnk, target, desc, args, _ in found or []:
+        if S.kit_shortcut_kind(target, args, kit_home):
+            take.append((lnk, "%s %s" % (target, args) if args else target))
         elif lnk.stem.lower() in lowered or desc == SHORTCUT_DESCRIPTION:
             left.append((lnk, target))
     return take, left
+
+
+def lnk_word(p, lnk):
+    """'sign-in shortcut' for one in the Startup folder, else 'desktop shortcut'."""
+    if p.startup is not None and S._same(lnk.parent, p.startup) and not S._same(lnk.parent, p.desktop or ""):
+        return "sign-in shortcut"
+    return "desktop shortcut"
 
 
 def plugin_state(claude):
@@ -407,6 +425,8 @@ def make_plan(args, check):
     p.seat_home = pathlib.Path(S.long_path(args.seat_home))
     p.desktop = S.desktop_folder(args.desktop)
     p.desktop = pathlib.Path(S.long_path(p.desktop)) if p.desktop is not None else None
+    p.startup = S.startup_folder(args.startup)
+    p.startup = pathlib.Path(S.long_path(p.startup)) if p.startup is not None else None
     p.claude = args.claude if os.path.isfile(args.claude or "") else None
     p.launcher = S.long_path(args.launcher) if args.launcher else ""
     p.words = ["remove"] + (["--delete-my-notes"] if args.delete_my_notes else [])
@@ -478,7 +498,7 @@ def make_plan(args, check):
         names += last
     except OSError:
         pass
-    found, p.lnk_error = read_shortcuts(p.desktop)
+    found, p.lnk_error = read_shortcuts(p.desktop, p.startup)
     p.lnk_take, p.lnk_left = classify_shortcuts(found, p.kit_home, names)
     p.installed = p.registered = None
     if not check and p.claude and not p.keep_shared:
@@ -511,8 +531,8 @@ def left_lines(p):
     out = ["%s was set up with adopt, and remove never touches an adopted folder. The kit plugin and the kit folder "
            "stay because it uses them (its send gate runs %s). To take it back as well: %s, then run remove again."
            % (a, p.kit_home / kit_place.SHIM, run_line(p.launcher, "adopt", "--undo", '"%s"' % a)) for a in p.adopted]
-    out += ["the desktop shortcut %s points at %s, not at the kit's launcher, so it is left as it is."
-            % (lnk, target or "nothing") for lnk, target in p.lnk_left]
+    out += ["the %s %s points at %s, not at the kit's launcher, so it is left as it is."
+            % (lnk_word(p, lnk), lnk, target or "nothing") for lnk, target in p.lnk_left]
     out += ["%s is not one of the kit's own files, so it is left, and so is the kit folder that holds it." % e
             for e in p.kit_other]
     out += ["%s holds your notes from an earlier remove; deleting it is up to you." % e for e in p.earlier]
@@ -549,7 +569,7 @@ def print_check(p, args):
     elif not p.lnk_take:
         say("  2. A desktop shortcut of the kit's: none on your desktop (%s)" % p.desktop)
     for lnk, target in p.lnk_take:
-        say("  2. The desktop shortcut %s (it opens %s)" % (lnk, target))
+        say("  2. The %s %s (it opens %s)" % (lnk_word(p, lnk), lnk, target))
     if not p.seats:
         say("  3. An assistant's folder made by the kit: none in %s" % p.seat_home)
     for seat in p.seats:
@@ -559,6 +579,9 @@ def print_check(p, args):
         else:
             say("  3. Your assistant's folder %s: moved, not deleted, to %s. Your notes stay in it; deleting that "
                 "folder later is up to you." % (seat, seat.with_name(seat.name + ".removed-<date>-<time>")))
+            if bot_token_files(seat):
+                say("     The token of your assistant's own Slack bot in it (%s) is deleted, not moved."
+                    % ", ".join(str(p) for p in bot_token_files(seat)))
     if not p.kit_there:
         say("  4. The kit folder %s: not there" % p.kit_home)
     elif not p.kit_take:
@@ -672,19 +695,45 @@ def step_shortcuts(p, done):
     if not p.lnk_take:
         say("  2. The desktop shortcut: not there")
     for lnk, _ in p.lnk_take:
-        if not lnk.name.lower().endswith(".lnk") or not S._same(lnk.parent, p.desktop):
-            raise Failed("  The kit was about to touch %s, which is not a shortcut on your desktop, so it stopped."
+        if not lnk.name.lower().endswith(".lnk") or not (S._same(lnk.parent, p.desktop) or (
+                p.startup is not None and S._same(lnk.parent, p.startup))):
+            raise Failed("  The kit was about to touch %s, which is not a shortcut on your desktop or in your Startup "
+                         "folder, so it stopped."
                          % lnk, TODO_SEND)
         try:
             os.remove(str(lnk))
         except FileNotFoundError:
-            say("  2. The desktop shortcut %s: not there" % lnk)
+            say("  2. The %s %s: not there" % (lnk_word(p, lnk), lnk))
             continue
         except OSError as e:
-            raise Failed("  2. The desktop shortcut %s: could not be deleted (Windows said: %s)" % (lnk, said(e)),
+            raise Failed("  2. The %s %s: could not be deleted (Windows said: %s)" % (lnk_word(p, lnk), lnk, said(e)),
                          "close any window showing your desktop's files, then " + TODO_AGAIN)
-        done.append("the desktop shortcut %s" % lnk)
-        say("  2. The desktop shortcut %s: deleted" % lnk)
+        done.append("the %s %s" % (lnk_word(p, lnk), lnk))
+        say("  2. The %s %s: deleted" % (lnk_word(p, lnk), lnk))
+
+
+def drop_bot_token(folder):
+    """The Slack bot's token goes with the seat: a live secret must not stay in a folder that is no longer a seat (its
+    deny rules no longer matter there). The notes are moved; this one file is deleted. Never a stop: a file that will
+    not go is named, with what to do."""
+    gone = []
+    for token in bot_token_files(folder):
+        try:
+            token.unlink()
+            gone.append(str(token))
+        except OSError as e:
+            say("     The token of your assistant's own Slack bot (%s) could not be deleted (Windows said: %s). Delete "
+                "that file by hand." % (token, said(e)))
+    if gone:
+        say("     The token of your assistant's own Slack bot (%s) was deleted. The bot itself stays in Slack until "
+            "you delete the app at api.slack.com/apps." % ", ".join(gone))
+
+
+def bot_token_files(folder):
+    """Round 5 (guardian N3): the token file and a .new left by an interrupted save (it holds the same locked blob),
+    as adopt --undo deletes them."""
+    token = folder / BOT_TOKEN
+    return [p for p in (token, token.with_name(token.name + ".new")) if p.is_file()]
 
 
 def step_folders(p, args, done):
@@ -702,6 +751,7 @@ def step_folders(p, args, done):
             done.append("your assistant's folder %s (moved to %s)" % (seat, dest))
             say("  3. Your assistant's folder %s: moved to %s. All your notes are in it; deleting that folder later is "
                 "up to you." % (seat, dest))
+            drop_bot_token(dest)
             continue
         try:
             _delete(dest)
@@ -757,8 +807,8 @@ def still_there(p):
         out.append("the kit plugin in Claude Code")
     seats = scan_seat_home(p.seat_home)[0]
     out += ["your assistant's folder %s" % s for s in seats]
-    found, err = read_shortcuts(p.desktop)
-    out += ["the desktop shortcut %s" % lnk for lnk, _ in classify_shortcuts(found, p.kit_home, [])[0]]
+    found, err = read_shortcuts(p.desktop, p.startup)
+    out += ["the %s %s" % (lnk_word(p, lnk), lnk) for lnk, _ in classify_shortcuts(found, p.kit_home, [])[0]]
     if p.kit_folder_goes and p.kit_home.exists():
         out.append("the kit folder %s" % p.kit_home)
     elif p.kit_there:
@@ -817,6 +867,7 @@ def main(argv):
     ap.add_argument("--kit-home", required=True)
     ap.add_argument("--seat-home", default=str(pathlib.Path.home() / "Assistant"))
     ap.add_argument("--desktop", nargs="?", const="", default=None)
+    ap.add_argument("--startup", nargs="?", const="", default=None)
     ap.add_argument("--launcher", default="")
     try:
         args = ap.parse_args(argv)

@@ -243,5 +243,43 @@ class ExecForm(unittest.TestCase):
             self.spawn(hook)
 
 
+# The Slack connector's tools as the connector really exposes them (0.1.8 round 1), sorted by what each one DOES, not
+# by its name. A write is anything other people can see or that changes Slack: a message, a scheduled message, a
+# draft, a file upload (both of its steps), a reaction, a canvas, a list, a list row or comment, a new channel.
+SLACK = "mcp__claude_ai_Slack__"
+SLACK_WRITES = ["slack_send_message", "slack_send_message_draft", "slack_schedule_message",
+                "slack_get_file_upload_url", "slack_complete_file_upload", "slack_add_reaction",
+                "slack_create_canvas", "slack_update_canvas", "slack_create_conversation", "slack_create_list",
+                "slack_update_list", "slack_add_list_record", "slack_update_list_record", "slack_add_list_comment",
+                "slack_update_list_comment"]
+SLACK_READS = ["slack_read_channel", "slack_read_thread", "slack_read_canvas", "slack_read_file", "slack_read_list",
+               "slack_read_list_comments", "slack_read_user_profile", "slack_get_reactions",
+               "slack_list_channel_members", "slack_list_user_channels", "slack_search_channels",
+               "slack_search_emojis", "slack_search_public", "slack_search_public_and_private", "slack_search_users"]
+
+
+class SlackConnector(unittest.TestCase):
+    def test_every_slack_write_is_refused_seen_by_the_matcher_and_denied(self):
+        import seat_setup
+        self.assertEqual(sorted(g.SLACK_WRITES), sorted(SLACK_WRITES))
+        for name in SLACK_WRITES:
+            tool = SLACK + name
+            with self.subTest(tool=tool):
+                deny, why = g.decide({"tool_name": tool, "tool_input": {}})
+                self.assertTrue(deny)
+                self.assertIn("Slack", why)
+                self.assertTrue(re.fullmatch(seat_setup.GATE_MATCHER, tool))
+                self.assertIn(tool, seat_setup.DENY)
+
+    def test_read_tools_stay_allowed(self):
+        import seat_setup
+        for name in SLACK_READS:
+            tool = SLACK + name
+            with self.subTest(tool=tool):
+                self.assertEqual(g.decide({"tool_name": tool, "tool_input": {}}), (False, ""))
+                self.assertNotIn(tool, seat_setup.DENY)
+                self.assertFalse(any(name in w for w in g.SLACK_WRITES))
+
+
 if __name__ == "__main__":
     unittest.main()

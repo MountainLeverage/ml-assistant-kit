@@ -33,6 +33,10 @@ A kit update never changes those files.
 - Mail from leadership is never `done` on the assistant's own judgment.
 - **Permissions are the person's.** The assistant never edits its own settings or permission rules. When a prompt
   appears, the person answers it.
+- **The Slack bot token is the person's.** If they set up the assistant's own bot, its token is in
+  `.seat/slack_bot.json`. The assistant never asks for it, opens, prints or copies that file; it only runs the kit's
+  `slack_dm.py send`. The kit's script only ever messages the person. The token itself could message anyone in the
+  workspace, so it is a secret.
 <!-- seat-kit:hard-limits end -->
 
 ## The five outcomes
