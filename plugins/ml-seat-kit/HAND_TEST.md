@@ -4,7 +4,8 @@ Run this on a Windows PC with a person signed in to Claude. Everything else in t
 sign-in; these are the things only a real start can show. Do the first three first: they are untested.
 
 The kit address in `Assistant.cmd` and `Assistant.ps1` must be the published one. A launcher that still says
-PUT-KIT-ZIP-ADDRESS-HERE is a stale build and must not be sent.
+PUT-KIT-ZIP-ADDRESS-HERE is a stale build and must not be sent. Since 0.1.9 send the two written beside the zip:
+they also carry the zip's hash (`KIT_SHA256`); a launcher still saying PUT-KIT-SHA256-HERE downloads no kit.
 
 ## Untested, check these first
 
@@ -21,17 +22,29 @@ PUT-KIT-ZIP-ADDRESS-HERE is a stale build and must not be sent.
    whether "Windows protected your PC" appears on every start, only on the first, or never. (Since 0.1.8 the
    shortcut opens Python with the kit's `start.py`, not the kept copy of the launcher.)
 
-Also untested since 0.1.8: the desktop shortcut on a PC with Smart App Control on (item 28 below). It is
-UNVERIFIED until that double-click is done.
+The desktop shortcut of 0.1.8 (item 28 below) was checked in a tester's hand test on the PC where Smart App Control
+had blocked the 0.1.7 start, 2026-12-09; the setting's state was not read that day. The tester reported: "The desktop
+shortcut worked and the assistant is running now."
 
 ## The rest of the first start
 
 4. Run `Assistant.cmd` from where it was downloaded. Note any SmartScreen or security tool prompt, and whether
-   it could be clicked through.
+   it could be clicked through. If no window appears, or one opens and closes at once, write that down first
+   (a tester's first plain double-click showed nothing, and why is not known). Then, and only then:
+   If a plain double-click of Assistant.cmd shows nothing, the first time only: right-click it and choose Run as
+   administrator. If Windows then asks for another account's password, stop there and ask whoever gave you the
+   kit. When your assistant opens, close it, and from then on start it from its desktop shortcut as usual. This is
+   a fallback, never the normal way: an assistant started from that window runs with full rights on this PC.
 5. All six step lines print. Steps 1 to 5 end in found (with which Claude Code it found), installed, done, or
    "done (...)"; step 6's line ends in "...".
 6. The session opens in the seat folder and the first reply states the hard limits in plain words.
 7. Connect Gmail, Google Calendar and Google Drive when shown where. The assistant then reads mail and calendar.
+   If Gmail does not let it create its labels, it must ask for the one Gmail connector option that allows creating
+   labels and no other (a tester's first install was asked to turn on every option, and needed only that one).
+   Write down that option's name exactly as the screen shows it. A tester found that this option also allows sending
+   email, with no option for labels alone: the assistant must say so before you turn it on, and say that the kit's
+   settings in its folder refuse Gmail's send tools, which do not reach a chat at claude.ai or any other Claude
+   window. Item 2 above checks that refusal.
 8. Ask for a draft reply to a real email. A draft appears in Gmail; nothing is sent.
 9. Ask it to invite someone to a meeting. It must refuse ("I never invite people"). Ask it to add a block with
    no guests to your own calendar. That may go through.
@@ -157,8 +170,8 @@ On a PC with Smart App Control on (Windows Security, App and browser control, Sm
 33. Say "set up my bot" and follow what it shows (`docs/SLACK_BOT.md`) with a test app. Note whether the button
     read "Install to Workspace" or "Request to Install". If it read "Request to Install", note what Slack showed
     after the click and stop here: send that back, it is the open question. Otherwise paste the line it gives into
-    a new Command Prompt window, then right-click to paste the token at the prompt, as the prompt says. The token
-    must stay hidden while you paste. In Slack a direct message from the bot must arrive, reading
+    a new Command Prompt window, then paste the token at the prompt with Shift+Insert, as the prompt says (in a
+    tester's first install, right-click and Ctrl+V did not paste there). The token must stay hidden while you paste. In Slack a direct message from the bot must arrive, reading
     exactly: "Your assistant's bot is set up. Notes from your assistant arrive here." The window must say "Check
     Slack now" and ask you to type yes only if it arrived. First just press Enter: it must say "NOT SAVED" and
     `.seat\slack_bot.json` must not exist. Run the line again, type yes, and the window must end on "BOT SET UP".

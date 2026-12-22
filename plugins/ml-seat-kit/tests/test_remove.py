@@ -20,6 +20,7 @@ import tempfile
 import unittest
 import zipfile
 from contextlib import redirect_stdout
+from unittest import mock
 
 from tests import _helpers
 from tests.test_adopt import AdoptBase, listing
@@ -276,6 +277,51 @@ class Remove(Base):
                      "Nothing of a first install was there to take back."):
             self.assertIn(want, lines)
         self.assertEqual(listing(moved), notes)
+
+    @_helpers.allow_seconds(780)     # the kit's shortcut 60 + make_lnk 120 + four shortcut reads x 120 = 660 s
+    def test_an_unknown_desktop_still_takes_the_sign_in_shortcut(self):
+        """Carried fix: when Windows does not say where the desktop is, remove touches no desktop shortcut, and still
+        finds and deletes the kit's shortcut in the Startup folder."""
+        self.first_install()
+        make_lnk(self.start / "Juniper.lnk", self.kh / "Assistant.cmd", self.home)   # the kit's, by its target
+        saved = s.desktop_folder
+        s.desktop_folder = lambda override=None: None
+        try:
+            rc, out = self.run_remove("--check")
+            self.assertEqual(rc, 0, out)
+            lines = out.splitlines()
+            self.assertIn("  2. The desktop shortcut: Windows did not say where your desktop is, so no desktop "
+                          "shortcut would be touched", lines)
+            self.assertIn("  2. The sign-in shortcut %s (it opens %s)" % (self.start / "Juniper.lnk",
+                                                                         self.kh / "Assistant.cmd"), lines)
+            rc, out = self.run_remove()
+        finally:
+            s.desktop_folder = saved
+        self.assertEqual(rc, 0, out)
+        lines = out.splitlines()
+        self.assertIn("  2. The desktop shortcut: Windows did not say where your desktop is, so no desktop shortcut "
+                      "was touched", lines)
+        self.assertIn("  2. The sign-in shortcut %s: deleted" % (self.start / "Juniper.lnk"), lines)
+        self.assertFalse((self.start / "Juniper.lnk").exists())
+        self.assertTrue((self.desk / "Juniper.lnk").exists())              # the desktop was not known: not touched
+
+    @_helpers.allow_seconds(360)     # make_lnk 2 x 120 + one shortcut read 120 = 360 s
+    def test_an_unknown_desktop_never_reads_the_working_folder_as_one(self):
+        """Fix round 2 (Guardian minor 5): with no desktop known the reader is handed an empty path, and SHORTCUT_PS
+        skips it. A shortcut in the folder this runs from is not read as a desktop shortcut."""
+        here = self.base / "run from here"
+        here.mkdir()
+        self.start.mkdir(parents=True, exist_ok=True)
+        make_lnk(here / "Juniper.lnk", self.kh / "Assistant.cmd", self.home)
+        make_lnk(self.start / "Juniper.lnk", self.kh / "Assistant.cmd", self.home)
+        was = os.getcwd()
+        os.chdir(str(here))
+        try:
+            found, why = r.read_shortcuts(None, self.start)
+        finally:
+            os.chdir(was)
+        self.assertIsNone(why)
+        self.assertEqual([_helpers.norm(f[0]) for f in found], [_helpers.norm(self.start / "Juniper.lnk")])
 
     @_helpers.allow_seconds(660)     # the kit's shortcut 60 + five shortcut reads x 120 = 660 s
     def test_delete_my_notes_deletes_only_after_the_typed_name_matches(self):
@@ -1193,6 +1239,45 @@ class SetUpFails(unittest.TestCase):
         self.assertIn("setUp broke", result.errors[0][1])
         self.assertEqual(during, [str(case.home)])                          # the fake was in place when it broke
         self.assertEqual({k: os.environ.get(k) for k in _helpers.PROFILE_VARS}, before)
+
+
+class RemoveOnAMac(unittest.TestCase):
+    """0.1.10: remove is not in the Mac kit. On a Mac (sys.platform faked) it stops with one plain line before it reads
+    the command line, looks at anything, or changes anything: the seat, the kit home and the plugin stay as they are.
+    No PowerShell, no shortcut: this class runs on any system."""
+
+    def test_remove_and_its_check_are_refused_before_anything(self):
+        td = tempfile.TemporaryDirectory()
+        self.addCleanup(td.cleanup)
+        base = _helpers.real(td)
+        kh, seats = base / "kit home", base / "seats"
+        (kh / "kits").mkdir(parents=True)
+        (kh / "kit.txt").write_bytes(b"0.1.10\n")
+        (seats / "Juniper" / ".seat").mkdir(parents=True)
+        (seats / "Juniper" / ".seat" / "seat.json").write_text('{"seat_name": "Juniper"}', encoding="utf-8")
+        before, cwd = test_selftest.tree(base), os.getcwd()
+        claude = []
+        saved = r.plugin_state
+        r.plugin_state = lambda *a: claude.append(a)
+        try:
+            for argv in ([], ["--check"], ["Juniper", "--kit-home", str(kh), "--seat-home", str(seats)],
+                         ["--check", "--kit-home", str(kh), "--seat-home", str(seats), "--claude", "claude"]):
+                with self.subTest(argv=argv):
+                    buf = io.StringIO()
+                    with mock.patch.object(sys, "platform", "darwin"), redirect_stdout(buf):
+                        rc = s.main(["remove"] + argv)
+                    self.assertEqual(rc, 1)
+                    self.assertEqual(buf.getvalue().splitlines(), [r.MAC_REFUSED, "What to do: " + r.MAC_TODO])
+                    self.assertEqual(test_selftest.tree(base), before)
+                    self.assertEqual(os.getcwd(), cwd)
+        finally:
+            r.plugin_state = saved
+        self.assertEqual(claude, [])
+        self.assertEqual(r.MAC_REFUSED, "Stopped at step 4: remove is only on Windows in this version of the kit, so "
+                                        "nothing was changed.")
+        self.assertNotIn("Command Prompt", r.MAC_TODO)
+        self.assertIn("keep a copy of your assistant's folder", r.MAC_TODO)
+        self.assertIn("unless SEAT_KIT_HOME names another", r.MAC_TODO)
 
 
 class Docs(unittest.TestCase):

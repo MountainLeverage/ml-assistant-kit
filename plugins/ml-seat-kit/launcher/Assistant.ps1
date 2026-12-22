@@ -20,7 +20,8 @@ $NoInst = if ($Adopt) { 'adopt' } elseif ($SelfTest) { 'selftest' } elseif ($Rem
 $Mode = if ($SelfTest) { 'selftest' } elseif ($Remove) { 'remove' } else { '' }
 if ($Adopt -and ($args -contains '--check')) { $Mode = 'check' } elseif ($Adopt -and ($args -contains '--undo')) { $Mode = 'undo' }
 $KitSource = 'PUT-KIT-ZIP-ADDRESS-HERE'
-$KitNeed = '0.1.8'   # the oldest kit self test, adopt and remove may run: this launcher's own version
+$KitSha256 = 'PUT-KIT-SHA256-HERE'
+$KitNeed = '0.1.10'   # the oldest kit self test, adopt and remove may run: this launcher's own version
 if ($env:SEAT_KIT_SOURCE) { $KitSource = $env:SEAT_KIT_SOURCE }
 $KitHome = if ($env:SEAT_KIT_HOME) { $env:SEAT_KIT_HOME } else { Join-Path $env:LOCALAPPDATA 'seat-kit' }
 $Seats = if ($env:SEAT_HOME) { $env:SEAT_HOME } else { Join-Path $env:USERPROFILE 'Assistant' }
@@ -29,6 +30,16 @@ $Native = Join-Path $env:USERPROFILE '.local\bin\claude.exe'
 $Claude = $Native
 $Placeholder = 'PUT-KIT-ZIP-' + 'ADDRESS-HERE'
 $Curl = Join-Path $env:SystemRoot 'System32\curl.exe'
+# 0.1.9: a kit zip from an https address runs only when its sha256 is $KitSha256, the hash make_kit.py stamps on this
+# file when it is handed out. No pin here (a launcher from before 0.1.9): nothing is downloaded. A plain http address
+# is never used. A kit folder or kit file named instead is not hashed (tests, dev).
+$Pin = if ($KitSha256 -and -not $KitSha256.StartsWith('PUT-')) { $KitSha256 } else { $null }
+$PinMark = 'PUT-KIT-' + 'SHA256-HERE'
+$Verified = $null   # set only to $Pin, and only after the kit just downloaded matched it
+$NoPin = 'This launcher carries no kit hash, so no newer kit was looked for. Run a newer Assistant.cmd to update.'
+# 0.1.9 push 3: an ordinary start with no pin is routine (the same in start.py): step 3 ends neutrally with this note.
+$NoPinNote = 'This launcher carries no kit hash, so it does not look for a newer kit; a newer Assistant.cmd from whoever set up your assistant does.'
+$NoHttp = 'This launcher downloads a kit only over https, and its address starts with http://, so nothing was downloaded.'
 if (-not $Remove) { New-Item -ItemType Directory -Force -Path $KitHome | Out-Null }
 function Stop-Seat($n, $why, $todo) {
   Write-Host ''; Write-Host "Stopped at step ${n}: $why."; Write-Host "What to do: $todo"
@@ -53,6 +64,14 @@ function Find-Py {
   }
   return $null
 }
+function Test-KitPin($file) {
+  # The downloaded kit's sha256 against $Pin, in any letter case: $null when it matches, else the one line saying so.
+  $got = $null
+  try { $got = ([string](Get-FileHash -LiteralPath $file -Algorithm SHA256 -ErrorAction Stop).Hash).ToLower() } catch { $got = $null }
+  if ($got -and $got -ieq $Pin) { return $null }
+  $found = if ($got -and $got.Length -eq 64) { $got.Substring(0, 12) } else { 'none' }
+  return "The kit at the download address is not the one this launcher was made for (expected $($Pin.Substring(0, [Math]::Min(12, $Pin.Length))), found $found). It may be a newer kit, or it may have been changed. It was not used, and the download was removed. Ask whoever gave you the kit."
+}
 function Find-Claude {
   # The native install, then an npm install (npm makes claude.cmd, a shim), then anything on PATH. Never a second copy.
   if (Test-Path -LiteralPath $Native) { return @($Native, 'native install') }
@@ -75,7 +94,7 @@ if ($Sim -like '*,claude,*') {
 } elseif ($found) { $Claude = $found[0]; Write-Host "found ($($found[1]): $Claude)" }
 elseif ($NoInst) { Write-Host "not found where the kit looks; $NoInst does not install it" }
 else {
-  & $Curl -fsSL https://claude.ai/install.cmd -o "$KitHome\install-claude.cmd"
+  & $Curl -fsSL --proto =https --proto-redir =https https://claude.ai/install.cmd -o "$KitHome\install-claude.cmd"
   if ($LASTEXITCODE -eq 0) { & cmd.exe /c "`"$KitHome\install-claude.cmd`"" }
   Remove-Item -Force -ErrorAction SilentlyContinue "$KitHome\install-claude.cmd"
   if (-not (Test-Path $Claude)) { Stop-Seat 1 'Claude Code did not install' 'check that you are online, then run this again. If it stops here twice, ask IT to allow the Claude Code installer.'; return }
@@ -112,7 +131,7 @@ $PyDir = Split-Path -Parent $Py
 # kit.txt to it (see kit_place.py). The old folder "current" (kit 0.1.3 and older) is left exactly as it is.
 # Self test and adopt never run a kit older than $KitNeed, and never an older kit in place of the newest.
 Write-Host -NoNewline 'Step 3 of 6: getting the assistant kit ... '
-$rc3 = $null; $whyKit = $null; $kitDir = $null; $kv = $null; $kok = $null
+$rc3 = $null; $whyKit = $null; $kitDir = $null; $kv = $null; $kok = $null; $quietKit = $false
 $tok = '{0}' -f (Get-Random)
 if ($Remove) {
   # Remove never writes into the kit folder. It runs the kit already there when that is $KitNeed or newer, and
@@ -138,10 +157,13 @@ if ($Remove) {
     $kv = $null; $kok = $null
     $errf = Join-Path $env:TEMP "seat-kit-$tok.txt"
     if ($KitSource -eq $Placeholder) { $whyKit = 'This launcher has no download address.' }
+    elseif ($KitSource -like 'http://*') { $whyKit = $NoHttp }
+    elseif ($KitSource -like 'https://*' -and -not $Pin) { $whyKit = $NoPin }
     elseif ($KitSource -like 'https://*') {
       $rmZip = Join-Path $env:TEMP "seat-kit-$tok.zip"
-      & $Curl -fsSL --retry 2 --retry-delay 1 --stderr $errf $KitSource -o $rmZip
-      if ($LASTEXITCODE -ne 0) { $whyKit = 'The download did not work.' } else { $run = $rmZip; $vsrc = $rmZip }
+      & $Curl -fsSL --proto =https --proto-redir =https --retry 2 --retry-delay 1 --stderr $errf $KitSource -o $rmZip
+      if ($LASTEXITCODE -ne 0) { $whyKit = 'The download did not work.' }
+      else { $whyKit = Test-KitPin $rmZip; if (-not $whyKit) { $run = $rmZip; $vsrc = $rmZip } }
     } elseif (Test-Path -LiteralPath (Join-Path $KitSource '.claude-plugin\marketplace.json')) {
       $run = Join-Path $KitSource 'plugins\ml-seat-kit\scripts\seat_setup.py'; $vsrc = $KitSource
     } elseif (-not (Test-Path -LiteralPath $KitSource)) { $whyKit = "The kit file $KitSource is not there." }
@@ -188,11 +210,16 @@ if ($Remove) {
 }
 $errf = Join-Path $KitHome "dl-$tok.txt"
 if ($KitSource -eq $Placeholder) { $whyKit = 'This launcher has no download address.' }
+elseif ($KitSource -like 'http://*') { $whyKit = $NoHttp }
+elseif ($KitSource -like 'https://*' -and -not $Pin) { if ($NoInst) { $whyKit = $NoPin } else { $quietKit = $true } }
 elseif ($KitSource -like 'https://*') {
   $dl = Join-Path $KitHome "dl-$tok.zip"
-  & $Curl -fsSL --retry 2 --retry-delay 1 --stderr $errf $KitSource -o $dl
+  & $Curl -fsSL --proto =https --proto-redir =https --retry 2 --retry-delay 1 --stderr $errf $KitSource -o $dl
   if ($LASTEXITCODE -ne 0) { $whyKit = 'The download did not work.' }
-  else { & $Py -I $dl --kit-home $KitHome 2>$null; $rc3 = $LASTEXITCODE }
+  else {
+    $whyKit = Test-KitPin $dl
+    if (-not $whyKit) { & $Py -I $dl --kit-home $KitHome 2>$null; $rc3 = $LASTEXITCODE; $Verified = $Pin }
+  }
   Remove-Item -Force -ErrorAction SilentlyContinue -LiteralPath $dl
 } elseif (Test-Path -LiteralPath (Join-Path $KitSource '.claude-plugin\marketplace.json')) {
   & $Py -I (Join-Path $KitSource 'plugins\ml-seat-kit\scripts\kit_place.py') --kit-home $KitHome --folder $KitSource 2>$null
@@ -204,8 +231,9 @@ if ($whyKit) {
   Write-Host "   $whyKit"
   if (Test-Path -LiteralPath $errf) { Get-Content -LiteralPath $errf | ForEach-Object { Write-Host "   $_" } }
   Write-Host "   The kit folder is $KitHome"
-} elseif ($rc3 -ne 0) {
-  if ($rc3 -ne 3) { Write-Host 'not done'; Write-Host '   The kit that was fetched could not put itself in place (a kit older than 0.1.4 cannot).' }
+} elseif ($rc3 -ne 0 -and -not $quietKit) {
+  # 3: the placer said why it could not. 4: it said the kit offered is older than the one in use, which it kept.
+  if ($rc3 -ne 3 -and $rc3 -ne 4) { Write-Host 'not done'; Write-Host '   The kit that was fetched could not put itself in place (a kit older than 0.1.4 cannot).' }
   Write-Host "   The kit folder is $KitHome"
 }
 Remove-Item -Force -ErrorAction SilentlyContinue -LiteralPath $errf
@@ -227,9 +255,11 @@ if ($NoInst) {
   if ($kok -ne '1') { Stop-Seat 3 "the kit that was put in place is $kv, and $NoInst needs kit $KitNeed or newer, so nothing was run" 'check that you are online, close any window or program using the kit folder named above, and run this again. If it stops here twice, send this window to whoever set up your assistant.'; return }
 } else {
   # A normal start uses the kit already here when no newer one comes: being offline must not stop the assistant.
+  if ($quietKit -and -not $kitDir) { Write-Host 'not done'; Write-Host "   $NoPin"; Write-Host "   The kit folder is $KitHome" }
   if ($rc3 -ne 0 -and (Test-Path -LiteralPath $ptr) -and -not $kitDir) { Stop-Seat 3 'kit.txt names a kit folder that is not there' 'check that you are online and double-click this file again. If it stops here twice, send this window to whoever set up your assistant.'; return }
   if (-not $kitDir) { Stop-Seat 3 'could not get the assistant kit' 'check that you are online and double-click this file again. If this file came by email or chat, ask the sender for a fresh copy.'; return }
-  if ($rc3 -ne 0) { Write-Host '   Using the kit already on this laptop.' }
+  if ($quietKit) { Write-Host 'using the kit already on this laptop'; Write-Host "   $NoPinNote" }
+  elseif ($rc3 -ne 0) { Write-Host '   Using the kit already on this laptop.' }
 }
 Write-Host "Kit in use: $kv ($kitDir)"
 
@@ -254,7 +284,23 @@ if ($Adopt) {
   if ($PSCommandPath) { exit $rc }
   return
 }
-if (-not (Test-Path (Join-Path $KitHome 'Assistant.cmd')) -and (Test-Path (Join-Path $kitDir 'Assistant.cmd'))) { Copy-Item (Join-Path $kitDir 'Assistant.cmd') (Join-Path $KitHome 'Assistant.cmd') }
+$keep = Join-Path $KitHome 'Assistant.cmd'; $inner = Join-Path $kitDir 'Assistant.cmd'
+# 0.1.9: the copy inside the zip carries no pin (a zip cannot carry its own hash). The kit-home copy gets this file's
+# own pin, and only after the kit just put in place from the download matched it; never a hash worked out from a
+# download. Fix round 1: that pinned copy REPLACES one already there, so a copy left by an older launcher can never
+# bring its older kit back at the next start. Otherwise (no pin, a mismatch, a local kit, an older kit refused) the
+# inner copy is copied as it is, unpinned, and only when the kit home has none: an unverified run never replaces it.
+$pinned = $null
+if ($Verified -and $rc3 -eq 0 -and (Test-Path $inner)) {
+  try {
+    $text = [IO.File]::ReadAllText($inner)
+    $mark = 'set "KIT_SHA256=' + $PinMark + '"'
+    if ($text.Contains($mark)) { $pinned = $text.Replace($mark, 'set "KIT_SHA256=' + $Verified + '"') }
+  } catch { $pinned = $null }
+}
+if ($pinned) {
+  try { [IO.File]::WriteAllText($keep, $pinned, (New-Object Text.UTF8Encoding $false)) } catch { }
+} elseif (-not (Test-Path $keep) -and (Test-Path $inner)) { Copy-Item $inner $keep }
 $setupArgs = @('-I', (Join-Path $kitDir 'plugins\ml-seat-kit\scripts\seat_setup.py'), '--claude', $Claude, '--kit-home', $KitHome, '--seat-home', $Seats)
 if ($env:SEAT_DESKTOP) { $setupArgs += @('--desktop', $env:SEAT_DESKTOP) }
 if ($args -contains 'setup') { $setupArgs += '--ask' }

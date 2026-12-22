@@ -1,0 +1,2 @@
+# 0.1.10: the Mac launcher is a POSIX sh file; a CR after its #!/bin/sh line stops it from starting.
+*.command text eol=lf

@@ -3,7 +3,8 @@
 A background sleeper wakes this chat, the chat runs one short check, then re-arms the sleeper. The wake line
 carries no instructions beyond "read loop.md"; this file and the seat's CLAUDE.md are the standing instructions.
 Commands below use `<kit>` for the kit's scripts folder; the seat-start skill and every `tick.py begin` print the
-real path. Run each as one plain command from the seat folder: no `cd ... &&` prefix, no inline scripts.
+real path. Run each as one plain command from the seat folder: no `cd ... &&` prefix, no inline scripts. On a Mac,
+start each with `python3` where it says `python` (the kit's own printed lines already do).
 
 ## Each tick (every 30 minutes by day, 60 at night and on weekends, while this chat is open)
 
@@ -52,6 +53,9 @@ since the last note, never the same ask twice.
 The kit's script only ever messages the person. The token itself could message anyone in the workspace, so it is a
 secret. Never open, print or copy
 `.seat/slack_bot.json`.
+
+On a Mac there is no bot in this version of the kit: `send` answers `NO BOT`, and the one `fallback-line` says so
+without offering one. Never suggest "set up my bot" on a Mac.
 
 ## Promises for later
 
@@ -106,7 +110,7 @@ one catch-up for the latest missed day, never one per missed day. In that tick, 
 ## Limits
 
 - Runs only while this Claude Code chat is open. Closing the window stops the loop; the Assistant shortcut starts it
-  again.
+  again (on a Mac, the Terminal line in SKILL.md, "How to open me next time").
 - Drafts only. The send gate refuses every send, reply, forward and RSVP in this folder.
 - If a tool call is refused by a permission prompt the person declined, stop that action, say which tool was refused,
   and carry on with the rest. Never route around it.

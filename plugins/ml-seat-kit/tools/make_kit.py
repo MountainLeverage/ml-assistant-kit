@@ -10,7 +10,12 @@ registered as a local folder marketplace named "seat-kit"):
                                         "remove" first, seat_setup.py remove (the kit is then not put in place)
     .claude-plugin/marketplace.json     lists the one plugin, ml-seat-kit, at ./plugins/ml-seat-kit
     plugins/ml-seat-kit/...             the plugin folder, verbatim (no caches)
-    Assistant.cmd, Assistant.ps1        the launchers, with KIT_SOURCE filled in when --source is given
+    Assistant.cmd, Assistant.ps1        the launchers, with KIT_SOURCE filled in when --source is given, and no
+                                        kit hash (a zip cannot carry its own)
+
+With --source (0.1.9), the two launchers to hand out are also written BESIDE the zip, with KIT_SOURCE and the zip's
+own sha256 (KIT_SHA256 in the .cmd, $KitSha256 in the .ps1). A launcher downloads a kit zip and runs it only when its
+sha256 matches that pin; send those two, never the copies from inside the zip.
 
 Bump the version in plugin.json (and the company marketplace entry) for EVERY zip you hand out: an installed copy
 with the same version is not refreshed. The zip is checked before it is written, or nothing is written:
@@ -25,11 +30,13 @@ with the same version is not refreshed. The zip is checked before it is written,
 - every file must pass the kit's privacy scan (tests/test_privacy.py).
 """
 import argparse
+import hashlib
 import io
 import json
 import os
 import pathlib
 import sys
+import time
 import zipfile
 
 PLUGIN = pathlib.Path(__file__).resolve().parent.parent
@@ -37,6 +44,16 @@ SKIP_DIRS = {"__pycache__", ".pytest_cache"}
 SKIP_SUFFIX = (".pyc", ".pyo", ".tmp")
 SKIP_NAMES = {"private_words.txt"}   # the private deny list (tests/test_privacy.py): never in a zip
 PLACEHOLDER = b"PUT-KIT-ZIP-ADDRESS-HERE"
+SHA_PLACEHOLDER = b"PUT-KIT-" + b"SHA256-HERE"
+# 0.1.10: Assistant.command is the Mac launcher, a POSIX sh file. It ships LF only (a CR after #!/bin/sh breaks the
+# file) and, in the zip, with its execute bit recorded (Unix mode 0755): Python's own unzip ignores the bit, Finder's
+# keeps it (NOT VERIFIED on a Mac). A file served on its own (beside the zip) keeps no bit at all: see the README.
+LAUNCHERS = ("Assistant.cmd", "Assistant.ps1", "Assistant.command")
+LF_LAUNCHERS = ("Assistant.command",)
+EXECUTABLE = ("Assistant.command", "plugins/ml-seat-kit/launcher/Assistant.command")   # zip members marked 0755
+EXEC_MODE = 0o100755
+# Characters a download address must not hold: each launcher keeps it between quotes of its own language.
+UNSAFE_IN_SOURCE = ("'", '"', "\\", "%", "`", "$", " ", "\t", "\r", "\n")
 ZIP_MAIN = b'''"""Run by the assistant launcher: python -I <this zip> --kit-home <folder> puts this kit in place.
 python -I <this zip> remove ... runs remove straight from the zip and never puts the kit in place (0.1.5)."""
 import os
@@ -80,13 +97,98 @@ def crlf(data):
     return data.replace(b"\r\n", b"\n").replace(b"\n", b"\r\n")
 
 
-def stamp(data, source):
-    data = crlf(data)
+def lf(data):
+    """0.1.10: the Mac launcher, LF only, whatever the checkout did (a CR breaks its #!/bin/sh line)."""
+    return data.replace(b"\r\n", b"\n")
+
+
+def line_ends(data, name=None):
+    """CRLF for the Windows launchers, LF for the Mac one. With no name, the ends follow the file's own first line
+    (a #! line is the Mac launcher)."""
+    if name in LF_LAUNCHERS or (name is None and data.startswith(b"#!")):
+        return lf(data)
+    return crlf(data)
+
+
+def require_safe_source(source):
+    """Refuse an address a launcher could not hold between its quotes (0.1.10: three launcher languages now)."""
+    bad = sorted({c for c in UNSAFE_IN_SOURCE if c in (source or "")})
+    if bad:
+        raise SystemExit("REFUSED: the download address holds %s, which a launcher cannot keep inside its quotes; "
+                         "nothing was written" % ", ".join(repr(c) for c in bad))
+
+
+def stamp(data, source, name=None):
+    """A launcher copy for INSIDE the zip: the address only. A zip cannot carry its own hash, so these stay unpinned."""
+    data = line_ends(data, name)
     if not source:
         return data
+    require_safe_source(source)
     if PLACEHOLDER not in data:
         raise SystemExit("launcher has no %s placeholder to fill" % PLACEHOLDER.decode())
     return data.replace(PLACEHOLDER, source.encode("utf-8"))
+
+
+def stamp_release(data, source, sha256, name=None):
+    """0.1.9: a launcher handed out BESIDE the zip: the address and the zip's sha256 (KIT_SHA256 in the .cmd and the
+    .command, $KitSha256 in the .ps1). The launcher must hold the pin placeholder exactly once."""
+    data = stamp(data, source, name)
+    if data.count(SHA_PLACEHOLDER) != 1:
+        raise SystemExit("REFUSED: launcher holds the %s placeholder %d times, not once"
+                         % (SHA_PLACEHOLDER.decode(), data.count(SHA_PLACEHOLDER)))
+    return data.replace(SHA_PLACEHOLDER, sha256.encode("ascii"))
+
+
+def launcher_entries(source):
+    """{zip member: bytes} for the launcher copies inside the zip: the address, no pin."""
+    return {name: stamp((PLUGIN / "launcher" / name).read_bytes(), source, name) for name in LAUNCHERS}
+
+
+def zip_entry(name, data):
+    """The zip member for one file: the Mac launcher (at the root and in the plugin's launcher folder) LF only and
+    marked as a Unix file with mode 0755, so an unzip that honors Unix modes makes it runnable; every other file as
+    zipfile writes it."""
+    if name not in EXECUTABLE:
+        return name, data
+    info = zipfile.ZipInfo(name, date_time=time.localtime(time.time())[:6])
+    info.compress_type = zipfile.ZIP_DEFLATED
+    info.create_system = 3                                  # Unix: unzip tools read the mode from external_attr
+    info.external_attr = EXEC_MODE << 16
+    return info, lf(data)
+
+
+def _write_new(path, data):
+    """Write through a temporary name beside it, then replace: a file is either the old one or the whole new one."""
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_bytes(data)
+    os.replace(str(tmp), str(path))
+
+
+def write_release(out, entries, source):
+    """Write the zip, and, for a release (an address given), the two launchers handed out beside it, stamped with
+    the address and the sha256 of the zip. Returns (that sha256, [the two launcher paths]), or (None, []) with no
+    address. Fix round 1: the zip and both launchers are made in memory and stamped first, so a refusal writes
+    nothing; and nothing is ever written inside the plugin tree (the next build would pack it, and the repo's own
+    launcher folder is there)."""
+    out = pathlib.Path(out)
+    tree = PLUGIN.resolve()
+    where = out.resolve()
+    if where == tree or tree in where.parents:
+        raise SystemExit("REFUSED: %s is inside the plugin folder %s, where the next build would pack it (and the "
+                         "repo's own launchers are); write the zip somewhere else" % (out, PLUGIN))
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
+        for name in sorted(entries):
+            z.writestr(*zip_entry(name, entries[name]))
+    data = buf.getvalue()
+    pin = hashlib.sha256(data).hexdigest() if source else None
+    stamped = [(out.parent / name, stamp_release((PLUGIN / "launcher" / name).read_bytes(), source, pin, name))
+               for name in LAUNCHERS] if source else []
+    out.parent.mkdir(parents=True, exist_ok=True)
+    _write_new(out, data)
+    for p, launcher in stamped:
+        _write_new(p, launcher)
+    return pin, [p for p, _ in stamped]
 
 
 NO_PRIVATE_LIST = " ".join((
@@ -109,7 +211,8 @@ def require_private_list(words, source, without=False):
 def kit_need_lines(version):
     """The line in each launcher that names the oldest kit self test and adopt may run: the kit's own version."""
     return {"Assistant.cmd": ('set "KIT_NEED=%s"' % version).encode("ascii"),
-            "Assistant.ps1": ("$KitNeed = '%s'" % version).encode("ascii")}
+            "Assistant.ps1": ("$KitNeed = '%s'" % version).encode("ascii"),
+            "Assistant.command": ("KIT_NEED='%s'" % version).encode("ascii")}
 
 
 def require_kit_need(version):
@@ -266,8 +369,7 @@ def build(out, source=None, without_private_list=False, tests=run_tests):
     for p in plugin_files():
         entries["plugins/ml-seat-kit/" + p.relative_to(PLUGIN).as_posix()] = p.read_bytes()
     require_kit_need(version)
-    for name in ("Assistant.cmd", "Assistant.ps1"):
-        entries[name] = stamp((PLUGIN / "launcher" / name).read_bytes(), source)
+    entries.update(launcher_entries(source))
     hits = []
     for name, data in entries.items():
         # the download address is the one thing allowed to name its host: it is public by definition
@@ -275,13 +377,9 @@ def build(out, source=None, without_private_list=False, tests=run_tests):
         hits += ["%s: %s" % (name, h) for h in test_privacy.scan_text(seen.decode("utf-8", "replace"))]
     if hits:
         raise SystemExit("privacy scan failed, nothing written:\n  " + "\n  ".join(hits[:20]))
-    buf = io.BytesIO()
-    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
-        for name in sorted(entries):
-            z.writestr(name, entries[name])
-    out = pathlib.Path(out)
-    out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_bytes(buf.getvalue())
+    pin, outer = write_release(out, entries, source)
+    if pin:
+        print("kit sha256 %s, stamped on the launchers to hand out: %s" % (pin, ", ".join(str(p) for p in outer)))
     return version, len(entries)
 
 

@@ -552,7 +552,7 @@ class Watch(unittest.TestCase):
         self.assertEqual(s.SLOW_NOTE, "   this PC is running the checks slowly, which is expected; if one check is "
                                       "stuck, the run stops by itself and names it")
         self.assertIsNone(w.note(1000.0 + 599))
-        self.assertEqual(w.note(1000.0 + 600), s.SLOW_NOTE)
+        self.assertEqual(w.note(1000.0 + 600), s.own_words(s.SLOW_NOTE))
         self.assertIsNone(w.note(1000.0 + 615))
         self.assertIsNone(w.note(1000.0 + 5000))
 
@@ -660,8 +660,8 @@ class ProgressOnTheConsole(Base):
         res = s.run_suite(None, kit=self.base, progress=said.append, clock=lambda: (time.monotonic() - t0) * 200,
                           popen=lambda *a, **kw: FakeChild(self.LONG_RUN, lambda ln: 3.75 if "-DONE " in ln else 0.0))
         self.assertTrue(res["ok"], res["output"])
-        self.assertEqual(said.count(s.SLOW_NOTE), 1, said)
-        i = said.index(s.SLOW_NOTE)
+        self.assertEqual(said.count(s.own_words(s.SLOW_NOTE)), 1, said)
+        i = said.index(s.own_words(s.SLOW_NOTE))
         self.assertTrue(said[i - 1].startswith("   still running: "), said)
         before = re.search(r"[;,] (?:(\d+) min )?(\d+) s so far$", said[i - 1])
         self.assertGreaterEqual(int(before.group(1) or 0) * 60 + int(before.group(2)), 600, said)
@@ -694,8 +694,7 @@ class ProgressOnTheConsole(Base):
             s.run_suite = real
         lines = buf.getvalue().splitlines()
         self.assertEqual(rc, 0, buf.getvalue())
-        self.assertEqual(lines[:5], ["Step 4 of 6: running the kit's self tests only (this takes several minutes; longer "
-                                     "on a PC where security software checks each step) ... ",
+        self.assertEqual(lines[:5], ["Step 4 of 6: running the kit's self tests only (%s) ... " % s.own_words(s.SELFTEST_TAKES),
                                      "   still running: test 2 of 3, 10 min 0 s so far", s.SLOW_NOTE,
                                      "   still running: test 2 of 3, 10 min 15 s so far", "Step 4 of 6: all passed"])
         self.assertIn("Tests:        3 ran, 2 passed, 0 failed, 1 skipped", lines)
@@ -735,8 +734,7 @@ class ProgressOnTheConsole(Base):
             s.run_suite = real
         lines = buf.getvalue().splitlines()
         self.assertEqual(rc, 0, buf.getvalue())
-        self.assertEqual(lines[:3], ["Step 4 of 6: running the kit's self tests only (this takes several minutes; longer "
-                                     "on a PC where security software checks each step) ... ",
+        self.assertEqual(lines[:3], ["Step 4 of 6: running the kit's self tests only (%s) ... " % s.own_words(s.SELFTEST_TAKES),
                                      "   still running: test 2 of 3, 15 s so far", "Step 4 of 6: all passed"])
         self.assertIn("Tests:        3 ran, 2 passed, 0 failed, 1 skipped", lines)
 
@@ -963,8 +961,8 @@ class Limits(Base):
         out = buf.getvalue()
         lines = out.splitlines()
         self.assertEqual(rc, 1, out)
-        self.assertIn("Step 4 of 6: running the kit's self tests only (this takes several minutes; longer on a PC where "
-                      "security software checks each step) ... some did not pass", lines)
+        self.assertIn("Step 4 of 6: running the kit's self tests only (%s) ... some did not pass" % s.own_words(s.SELFTEST_TAKES),
+                      lines)
         stop = ("The self tests were stopped: tests.test_fake.B_Hung.test_hangs ran longer than 10 seconds (test 3 of 4). "
                 "2 finished before it.")
         self.assertIn("Tests:        no count from unittest (%s)" % stop, lines)

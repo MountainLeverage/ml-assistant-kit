@@ -10,15 +10,20 @@ import io
 import json
 import os
 import pathlib
+import posixpath
 import subprocess
 import sys
 import tempfile
 import unittest
 from contextlib import redirect_stdout
 
+from unittest import mock
+
 from tests import _helpers
 import seat_common
 import seat_setup as s
+
+WIN = sys.platform == "win32"
 
 HER_MD = "# My helper\n\nKeep replies short.\nSign as me.\n"
 HER_SETTINGS = {
@@ -113,14 +118,18 @@ class Check(AdoptBase):
         self.assertEqual(listing(self.folder), before)
         self.assertEqual(self.calls, [])
         self.assertEqual(self.tests_ran, [])
-        for rel in ("state\\open-items.md", "state\\ledger.jsonl", "state\\wakes.jsonl", ".seat\\seat.json"):
-            self.assertIn(str(self.folder / rel), out)
+        # 0.1.10 (item 17): each path is the real one, joined part by part, on any system (was "state\\open-items.md",
+        # one file name with a backslash in it on a Mac)
+        for parts in (("state", "open-items.md"), ("state", "ledger.jsonl"), ("state", "wakes.jsonl"),
+                      (".seat", "seat.json")):
+            self.assertIn(str(self.folder.joinpath(*parts)), out)
         self.assertIn(str(self.folder / ".seat" / "backup"), out)
         self.assertIn(str(self.folder / "CLAUDE.md"), out)
         self.assertIn("<!-- seat-kit:hard-limits start", out)
         self.assertIn("send gate hook (PreToolUse)", out)
         self.assertIn(sys.executable, out)
-        self.assertIn("Register the kit plugin for your Windows user", out)
+        self.assertIn("Register the kit plugin for %s" % ("your Windows user" if WIN else "your user account on this Mac"),
+                      out)
         self.assertIn(s.PLUGIN_EFFECT, out)
         self.assertIn("Helper", out)
         self.assertIn("Outside your folder", out)
@@ -309,6 +318,8 @@ class Adopt(AdoptBase):
         self.assertIn(sys.executable, out)
         self.assertNotIn("-n ", " ".join(self.calls))
 
+    @unittest.skipUnless(WIN, "a Microsoft Store Python exists only on Windows; the check reads a Windows path, which "
+                              "no other system's os.path.normcase lowers")
     def test_store_python_stops_and_installs_nothing(self):
         """Item 6 (the Python side; the launchers' side is LauncherAdopt below)."""
         self.her_folder()
@@ -407,7 +418,7 @@ class Undo(AdoptBase):
         rc, out = self.run_adopt("--undo")
         self.assertEqual((self.folder / ".claude" / "settings.json").read_bytes(), changed)
         self.assertIn("changed since adopt, so it was left as it is", out)
-        self.assertIn("copy /y", out)
+        self.assertIn("copy /y" if WIN else "cp ", out)                   # 0.1.10: a Mac's own copy line
 
     def test_adopt_undo_adopt_undo_comes_back_to_the_start(self):
         self.her_folder()
@@ -462,6 +473,24 @@ class HerLauncher(AdoptBase):
                     self.assertEqual([n for n in os.listdir(self.folder) if n.lower() in s.PROTECTED], [name])
                     self.assertEqual((self.folder / name).read_bytes(), HER_LAUNCHER)
 
+    def test_her_mac_launcher_is_hers_on_a_mac_and_windows_is_as_before(self):
+        """0.1.10: Assistant.command is her own launcher on a Mac. On Windows it is a file like any other, as in 0.1.9."""
+        import seat_remove
+        self.her_folder(launcher="Assistant.command")
+        hers = [self.folder / "Assistant.command"]
+        with mock.patch.object(sys, "platform", "darwin"):
+            self.assertEqual((s.her_launchers(self.folder), seat_remove.own_launchers(self.folder)), (hers, hers))
+            for rel in ("Assistant.command", "sub/ASSISTANT.COMMAND"):
+                with self.assertRaises(s.Stop) as c:
+                    s._guard(self.folder, rel)
+                self.assertIn("your own launcher", str(c.exception))
+            rc, out = self.run_adopt("--check")
+            self.assertEqual(rc, 0, out)
+            self.assertIn("Your own launcher stays exactly as it is: %s" % hers[0], out)
+        with mock.patch.object(sys, "platform", "win32"):
+            self.assertEqual((s.her_launchers(self.folder), seat_remove.own_launchers(self.folder)), ([], []))
+            self.assertEqual(s._guard(self.folder, "Assistant.command"), hers[0])
+
     def test_no_launcher_is_made_when_she_has_none(self):
         self.her_folder(launcher=None)
         self.run_adopt()
@@ -497,26 +526,37 @@ class Refusals(AdoptBase):
         self.assertIn("top of a drive", s.adopt_refusal(self.tmp.anchor, self.kit, self.tmp / "seats"))
 
     def test_profile_root(self):
+        """0.1.10 (a test bug a Mac found): a variable the system never had is taken away again after the test, never
+        set to None (TypeError), and never left pointing at a deleted temp folder."""
         home = self.tmp / "profile"
         home.mkdir()
-        old = os.environ.get("USERPROFILE")
-        os.environ["USERPROFILE"] = str(home)
-        try:
+        with mock.patch.dict(os.environ, {"USERPROFILE": str(home)}):
             self.assert_refused(home, "whole user folder")
-        finally:
-            os.environ["USERPROFILE"] = old
 
     def test_windows_folder(self):
         win = self.tmp / "Win"
         (win / "System32").mkdir(parents=True)
-        old = {k: os.environ.get(k) for k in ("SystemRoot", "windir")}
-        os.environ["SystemRoot"] = os.environ["windir"] = str(win)
-        try:
+        with mock.patch.dict(os.environ, {"SystemRoot": str(win), "windir": str(win)}):   # 0.1.10: as above
             self.assert_refused(win, "Windows folder")
             self.assert_refused(win / "System32", "Windows folder")
-        finally:
-            for k, v in old.items():
-                os.environ[k] = v
+
+    def test_the_environment_is_put_back_as_it_was(self):
+        """0.1.10: after the two tests above, each variable is back, and one that was not there is not there."""
+        names = ("USERPROFILE", "SystemRoot", "windir")
+        before = {k: os.environ.get(k) for k in names}
+        for name in ("test_profile_root", "test_windows_folder"):
+            result = unittest.TestResult()
+            Refusals(name).run(result)
+            self.assertEqual((result.errors, result.failures), ([], []), name)
+            self.assertEqual({k: os.environ.get(k) for k in names}, before, name)
+        with mock.patch.dict(os.environ):
+            for k in names:
+                os.environ.pop(k, None)                       # a Mac: none of the three is set
+            for name in ("test_profile_root", "test_windows_folder"):
+                result = unittest.TestResult()
+                Refusals(name).run(result)
+                self.assertEqual((result.errors, result.failures), ([], []), name)
+                self.assertEqual([k for k in names if k in os.environ], [], name)
 
     def test_kit_home(self):
         self.assert_refused(self.kit, "kit's own folder")
@@ -553,6 +593,101 @@ class Refusals(AdoptBase):
         rc, out = self.run_adopt("--check", folder=self.kit)
         self.assertEqual(rc, 1)
         self.assertIn("kit's own folder", out)
+
+
+class MacPaths(AdoptBase):
+    """0.1.10, item 17: adopt, check and undo build every path inside her folder part by part, never by joining a
+    Windows-spelled name onto it. On a Mac, `folder / ".seat\\slack_bot.json"` is ONE file name with a backslash in it:
+    undo never found the bot's token there, and check printed paths that do not exist. Where the code is pure, the Mac
+    flavor is shown with pathlib.PurePosixPath and posixpath (what os.path is on a Mac); the words with sys.platform
+    faked. A real Mac run is what shows the files themselves."""
+
+    def test_names_inside_her_folder_take_this_systems_separator(self):
+        self.assertEqual(s._shown(".seat/backup"), str(pathlib.PurePath(".seat", "backup")))
+        if WIN:                                                                 # unchanged on Windows
+            for rel in (".seat/backup", s.BACKUPS, "state/open-items.md", s.MARKER_REL, s.SETTINGS_REL):
+                self.assertEqual(s._shown(rel), str(pathlib.PureWindowsPath(rel)))   # 0.1.9's _win, exactly
+            self.assertEqual(s._shown_dir(s._shown(s.BACKUPS)), ".seat\\backup\\<date-time>\\")
+            self.assertEqual(s._shown_dir("C:\\Her Folder\\.seat\\backup"), "C:\\Her Folder\\.seat\\backup\\<date-time>\\")
+        with mock.patch.object(os, "path", posixpath):                         # what os.path is on a Mac
+            self.assertEqual(s._shown(".seat/backup"), ".seat/backup")
+            self.assertEqual(s._shown(".claude\\settings.json"), ".claude/settings.json")
+            self.assertEqual(s._shown_dir(s._shown(s.BACKUPS)), ".seat/backup/<date-time>/")
+            self.assertEqual(s._shown_dir("/Users/sam/Her Folder/.seat/backup"),
+                             "/Users/sam/Her Folder/.seat/backup/<date-time>/")
+
+    def test_the_files_undo_deletes_are_the_real_files_on_a_mac(self):
+        """The bot's token and its .new: undo takes them by their real paths, and by nothing else."""
+        mac = pathlib.PurePosixPath("/Users/sam/Her Folder")
+        for rel in s.BOT_FILES + [s.MARKER_REL, ".seat/backup/20261221-120000/manifest.json"]:
+            with self.subTest(rel):
+                p = s._guard(mac, rel)
+                self.assertIsInstance(p, pathlib.PurePosixPath)
+                self.assertEqual(p, mac.joinpath(*rel.split("/")))
+                self.assertNotIn("\\", str(p))
+        token = s._guard(mac, s.BOT_FILES[0])
+        self.assertEqual(str(token), "/Users/sam/Her Folder/.seat/slack_bot.json")
+        self.assertEqual(str(token.with_name(token.name + ".new")), "/Users/sam/Her Folder/.seat/slack_bot.json.new")
+
+    def test_the_words_to_type_name_this_systems_launcher(self):
+        """0.1.10: a Mac is told Assistant.command, started with sh, and "this Mac"; Windows reads as in 0.1.9."""
+        def words():
+            out = [s._launcher_line(None, "adopt"), s._launcher_line("/d/Assistant.x", "adopt")]
+            for ap, bad in ((s._AdoptArgs(), "adopt"), (s._SelftestArgs(), "selftest")):
+                with self.assertRaises(s.Stop) as c:
+                    ap.error("x")
+                self.assertIn(bad, str(c.exception))
+                out.append(str(c.exception).split("What to do: ", 1)[1].rstrip("."))
+            w = s.SuiteWatch(0.0)
+            return out + [w.note(601.0), s.own_words(s.SELFTEST_TAKES)]
+        with mock.patch.object(sys, "platform", "win32"):
+            self.assertEqual(words(), [
+                "Assistant.cmd adopt", '"/d/Assistant.x" adopt',
+                'type it as: Assistant.cmd adopt --check "<your folder>", then without --check to do it',
+                "type it as: Assistant.cmd selftest", s.SLOW_NOTE,
+                "this takes several minutes; longer on a PC where security software checks each step"])
+            self.assertIn("this PC", s.SLOW_NOTE)
+        with mock.patch.object(sys, "platform", "darwin"):
+            self.assertEqual(words(), [
+                "Assistant.command adopt", 'sh "/d/Assistant.x" adopt',
+                'type it as: Assistant.command adopt --check "<your folder>", then without --check to do it',
+                "type it as: Assistant.command selftest",
+                s.SLOW_NOTE.replace("this PC", "this Mac"),
+                "this takes several minutes; longer on a Mac where security software checks each step"])
+
+    def test_no_windows_spelled_name_is_joined_onto_her_folder(self):
+        import inspect
+        for fn in (s.print_check, s.adopt, s.undo_adopt, s.how_to_start):
+            src = inspect.getsource(fn)
+            with self.subTest(fn.__name__):
+                self.assertNotIn("PureWindowsPath", src)
+                self.assertNotIn("\\\\", src)                     # no backslash path text in a string literal
+        self.assertFalse(hasattr(s, "_win"))
+        self.assertIn("token = _guard(folder, BOT_FILES[0])", inspect.getsource(s.undo_adopt))
+
+    def test_check_adopt_and_undo_speak_of_a_mac_on_a_mac(self):
+        self.her_folder()
+        with mock.patch.object(sys, "platform", "darwin"):
+            rc, out = self.run_adopt("--check")
+            self.assertEqual(rc, 0, out)
+            self.assertIn("Register the kit plugin for your user account on this Mac", out)
+            rc, out = self.run_adopt()
+            self.assertEqual(rc, 0, out)
+            data = self.settings()
+            data["permissions"]["allow"].append("mcp__claude_ai_Gmail__label_thread")
+            (self.folder / ".claude" / "settings.json").write_text(json.dumps(data), encoding="utf-8")
+            rc, undo = self.run_adopt("--undo")
+            self.assertEqual(rc, 0, undo)
+            words = [s.main(["adopt", "--no-such-word"]), s.main(["selftest", "--no-such-word"])]
+        self.assertEqual(words, [1, 1])
+        self.assertIn('Do not run Assistant.command without "adopt"', out)
+        self.assertIn('To undo: sh "', out)               # typed in Terminal; the file need not be marked runnable
+        for text in (out, undo):
+            self.assertNotIn("Windows", text)
+            self.assertNotIn("copy /y", text)
+        saved = self.backups()[0] / ".claude" / "settings.json"
+        self.assertIn('cp "%s" "%s"' % (saved, self.folder / ".claude" / "settings.json"), undo)
+        self.assertIn("still registered for your user account on this Mac", undo)
 
 
 class Versions(unittest.TestCase):

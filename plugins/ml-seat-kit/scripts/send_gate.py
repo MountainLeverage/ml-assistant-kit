@@ -50,6 +50,12 @@ SLACK_WRITES = ("slack_send_message", "slack_send_message_draft", "slack_schedul
                 "slack_create_canvas", "slack_update_canvas", "slack_create_conversation", "slack_create_list",
                 "slack_update_list", "slack_add_list_record", "slack_update_list_record", "slack_add_list_comment",
                 "slack_update_list_comment")
+# Since 0.1.9 the Slack connector's tools fail closed: a tool of a Slack server (its server name ends in "slack") whose
+# name starts with slack_ passes only when it is one of these reads. One it does not know (added later) is refused.
+SLACK_READS = ("slack_read_channel", "slack_read_thread", "slack_read_canvas", "slack_read_file", "slack_read_list",
+               "slack_read_list_comments", "slack_read_user_profile", "slack_get_reactions",
+               "slack_list_channel_members", "slack_list_user_channels", "slack_search_channels",
+               "slack_search_emojis", "slack_search_public", "slack_search_public_and_private", "slack_search_users")
 EVENT_WORDS = {"event", "events", "meeting", "meetings", "appointment", "appointments"}
 INVITE_WORDS = {"invite", "invites", "invitation", "invitations", "invitee", "invitees"}
 EVENT_READS = {"list", "get", "search", "read", "find", "fetch"}
@@ -165,8 +171,11 @@ def decide(event):
         tool = event.get("tool_name")
         if not isinstance(tool, str) or not tool.strip():
             return True, "Drafts only: the send gate could not tell which tool this is, so it refused it."
-        if tool.rsplit("__", 1)[-1].lower() in SLACK_WRITES:
+        server, _, action = tool.lower().rpartition("__")
+        if action in SLACK_WRITES:
             return True, NO_SLACK
+        if server.endswith("slack") and action.startswith("slack_") and action not in SLACK_READS:
+            return True, NO_SLACK          # 0.1.9: a Slack connector tool the gate does not know fails closed
         ws = words(tool.rsplit("__", 1)[-1])
         if any(w in SEND_VERBS for w in ws[:1]) or any(w in ("send", "respond", "rsvp") for w in ws):
             return True, reason_for(tool)

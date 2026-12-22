@@ -24,9 +24,19 @@ if /i "%~1"=="selftest" set "SELFTEST=1" & set "NOINST=selftest" & set "MODE=sel
 if /i "%~1"=="remove" set "REMOVE=1" & set "NOINST=remove" & set "MODE=remove"
 if defined ADOPT for %%a in (%*) do if /i "%%~a"=="--check" set "MODE=check"
 if defined ADOPT for %%a in (%*) do if /i "%%~a"=="--undo" set "MODE=undo"
-set "KIT_SOURCE=https://github.com/MountainLeverage/ml-assistant-kit/releases/download/v0.1.8/seat-kit.zip"
-set "KIT_NEED=0.1.8"
+set "KIT_SOURCE=https://github.com/MountainLeverage/ml-assistant-kit/releases/download/v0.1.10/seat-kit.zip"
+set "KIT_SHA256=PUT-KIT-SHA256-HERE"
+set "KIT_NEED=0.1.10"
 if defined SEAT_KIT_SOURCE set "KIT_SOURCE=%SEAT_KIT_SOURCE%"
+rem 0.1.9: a kit zip from an https address runs only when its sha256 is KIT_SHA256, the hash make_kit.py stamps on
+rem this file when it is handed out. No pin here (the copy inside the zip, or a launcher from before 0.1.9): nothing is
+rem downloaded. A plain http address is never used. A kit folder or kit file named instead is not hashed (tests, dev).
+set "PIN=%KIT_SHA256%"
+if defined PIN if /i "%PIN:~0,4%"=="PUT-" set "PIN="
+set "NOPIN=This launcher carries no kit hash, so no newer kit was looked for. Run a newer Assistant.cmd to update."
+rem 0.1.9 push 3: an ordinary start with no pin is routine (the same in start.py): step 3 ends neutrally with this note.
+set "NOPINNOTE=This launcher carries no kit hash, so it does not look for a newer kit; a newer Assistant.cmd from whoever set up your assistant does."
+set "NOHTTP=This launcher downloads a kit only over https, and its address starts with http://, so nothing was downloaded."
 set "KIT_HOME=%LOCALAPPDATA%\seat-kit"
 if defined SEAT_KIT_HOME set "KIT_HOME=%SEAT_KIT_HOME%"
 set "SEATS=%USERPROFILE%\Assistant"
@@ -44,7 +54,7 @@ if not "%SIM:,claude,=%"=="%SIM%" echo missing [simulated], would run: curl -fsS
 call :findclaude
 if defined CFROM echo found (%CFROM%: %CLAUDE%)& goto step2
 if defined NOINST echo not found where the kit looks; %NOINST% does not install it& goto step2
-"%SYS%\curl.exe" -fsSL https://claude.ai/install.cmd -o "%KIT_HOME%\install-claude.cmd" && cmd /c ""%KIT_HOME%\install-claude.cmd""
+"%SYS%\curl.exe" -fsSL --proto =https --proto-redir =https https://claude.ai/install.cmd -o "%KIT_HOME%\install-claude.cmd" && cmd /c ""%KIT_HOME%\install-claude.cmd""
 del /q "%KIT_HOME%\install-claude.cmd" 2>nul
 set "CLAUDE=%NATIVE%"
 if not exist "%CLAUDE%" set "N=1" & set "WHY=Claude Code did not install" & set "TODO=check that you are online, then double-click this file again. If it stops here twice, ask IT to allow the Claude Code installer." & goto stop
@@ -72,15 +82,19 @@ rem each time; the zip puts itself into kits\<version>, a folder that did not ex
 rem kit.txt to it (see kit_place.py). The old folder "current" (kit 0.1.3 and older) is left exactly as it is.
 rem Self test and adopt never run a kit older than KIT_NEED, and never an older kit in place of the newest.
 <nul set /p "=Step 3 of 6: getting the assistant kit ... "
-set "RC3=" & set "WHYKIT=" & set "KITDIR=" & set "KV=" & set "KOK="
+set "RC3=" & set "WHYKIT=" & set "KITDIR=" & set "KV=" & set "KOK=" & set "QUIETKIT="
 set "TOK=%RANDOM%%RANDOM%"
 if defined REMOVE goto kitremove
 set "ERRF=%KIT_HOME%\dl-%TOK%.txt"
 if "%KIT_SOURCE:~0,12%"=="PUT-KIT-ZIP-" set "WHYKIT=This launcher has no download address." & goto kitnot
 if exist "%KIT_SOURCE%\.claude-plugin\marketplace.json" goto kitfolder
+if /i "%KIT_SOURCE:~0,7%"=="http://" set "WHYKIT=%NOHTTP%" & goto kitnot
 if /i not "%KIT_SOURCE:~0,8%"=="https://" goto kitfile
+if not defined PIN if not defined NOINST set "QUIETKIT=1" & goto kitpick
+if not defined PIN set "WHYKIT=%NOPIN%" & goto kitnot
 set "DLZIP=%KIT_HOME%\dl-%TOK%.zip"
-"%SYS%\curl.exe" -fsSL --retry 2 --retry-delay 1 --stderr "%ERRF%" "%KIT_SOURCE%" -o "%DLZIP%" || set "WHYKIT=The download did not work."
+"%SYS%\curl.exe" -fsSL --proto =https --proto-redir =https --retry 2 --retry-delay 1 --stderr "%ERRF%" "%KIT_SOURCE%" -o "%DLZIP%" || set "WHYKIT=The download did not work."
+if not defined WHYKIT call :pincheck "%DLZIP%"
 if defined WHYKIT del /q "%DLZIP%" 2>nul & goto kitnot
 "%PY%" -I "%DLZIP%" --kit-home "%KIT_HOME%" 2>nul
 set "RC3=%errorlevel%"
@@ -96,7 +110,8 @@ goto kitafter
 set "RC3=%errorlevel%"
 :kitafter
 if "%RC3%"=="0" goto kitpick
-if not "%RC3%"=="3" echo not done& echo    The kit that was fetched could not put itself in place (a kit older than 0.1.4 cannot).
+rem 3: the placer said why it could not. 4: it said the kit offered is older than the one in use, which it kept.
+if not "%RC3%"=="3" if not "%RC3%"=="4" echo not done& echo    The kit that was fetched could not put itself in place (a kit older than 0.1.4 cannot).
 echo    The kit folder is %KIT_HOME%
 goto kitpick
 :kitnot
@@ -121,8 +136,10 @@ if not "%KOK%"=="1" set "N=3" & set "WHY=the kit that was put in place is %KV%, 
 goto kitline
 :kitnormal
 rem A normal start uses the kit already here when no newer one comes: being offline must not stop the assistant.
+if defined QUIETKIT if not defined KITDIR echo not done& echo    %NOPIN%& echo    The kit folder is %KIT_HOME%
 if not "%RC3%"=="0" if exist "%KIT_HOME%\kit.txt" if not defined KITDIR set "N=3" & set "WHY=kit.txt names a kit folder that is not there" & set "TODO=check that you are online and double-click this file again. If it stops here twice, send this window to whoever set up your assistant." & goto stop
 if not defined KITDIR set "N=3" & set "WHY=could not get the assistant kit" & set "TODO=check that you are online and double-click this file again. If this file came by email or chat, ask the sender for a fresh copy." & goto stop
+if defined QUIETKIT echo using the kit already on this laptop& echo    %NOPINNOTE%& goto kitline
 if not "%RC3%"=="0" echo    Using the kit already on this laptop.
 :kitline
 echo Kit in use: %KV% (%KITDIR%)
@@ -141,7 +158,14 @@ set "MCP_TIMEOUT=90000"
 echo Step 6 of 6: opening your assistant, %SEAT_NAME% ...
 if "%SEAT_KIT_DRY_OPEN%"=="1" echo [dry run] would run in "%SEAT_DIR%": "%CLAUDE%" -n "%SEAT_NAME%" "Start my assistant: run the seat-start skill."& exit /b 0
 cd /d "%SEAT_DIR%" || (set "N=6" & set "WHY=your assistant's folder is missing" & set "TODO=double-click this file again" & goto stop)
+rem The exit codes Claude Code gives for a normal close, measured with Claude Code 2.1.348 on Windows 11 (2026-12-15):
+rem  0 for /exit, for Ctrl+C pressed twice and for Ctrl+D pressed twice; 129 for closing its window with the X button.
+rem  These end here quietly, as before 0.1.9 push 2. Any other code stops with a plain line and waits for a key.
+set "NORMAL_END=0 129"
 call "%CLAUDE%" -n "%SEAT_NAME%" "Start my assistant: run the seat-start skill."
+set "RC6=%errorlevel%"
+set "NORMAL=" & for %%c in (%NORMAL_END%) do if "%RC6%"=="%%c" set "NORMAL=1"
+if not defined NORMAL set "N=6" & set "WHY=Claude Code ended with code %RC6%, so your assistant is not open" & set "TODO=If you closed it yourself, this is expected: press any key. If it closed by itself, double-click this file again. If it closes again, send this window to whoever set up your assistant." & goto stop
 exit /b 0
 :adopt
 rem Adopt never opens a session, never copies this file, never makes a shortcut. seat_setup.py does the rest.
@@ -168,9 +192,12 @@ if "%KOK%"=="1" echo using the one already on this PC& set "RUN=%KITDIR%\plugins
 set "ERRF=%TEMP%\seat-kit-%TOK%.txt"
 if "%KIT_SOURCE:~0,12%"=="PUT-KIT-ZIP-" set "WHYKIT=This launcher has no download address." & goto rmold
 if exist "%KIT_SOURCE%\.claude-plugin\marketplace.json" set "RUN=%KIT_SOURCE%\plugins\ml-seat-kit\scripts\seat_setup.py" & set "VSRC=%KIT_SOURCE%" & goto rmver
+if /i "%KIT_SOURCE:~0,7%"=="http://" set "WHYKIT=%NOHTTP%" & goto rmold
 if /i not "%KIT_SOURCE:~0,8%"=="https://" goto rmfile
+if not defined PIN set "WHYKIT=%NOPIN%" & goto rmold
 set "RMZIP=%TEMP%\seat-kit-%TOK%.zip"
-"%SYS%\curl.exe" -fsSL --retry 2 --retry-delay 1 --stderr "%ERRF%" "%KIT_SOURCE%" -o "%RMZIP%" || set "WHYKIT=The download did not work."
+"%SYS%\curl.exe" -fsSL --proto =https --proto-redir =https --retry 2 --retry-delay 1 --stderr "%ERRF%" "%KIT_SOURCE%" -o "%RMZIP%" || set "WHYKIT=The download did not work."
+if not defined WHYKIT call :pincheck "%RMZIP%"
 if defined WHYKIT goto rmold
 set "RUN=%RMZIP%" & set "VSRC=%RMZIP%" & goto rmver
 :rmfile
@@ -208,6 +235,16 @@ echo    4. Your assistant's folder in %SEATS% holds your notes: move it somewher
 echo    5. Delete the folder %KIT_HOME%
 pause
 exit /b 1
+:pincheck
+rem 0.1.9: the downloaded kit's sha256 (Windows' own certutil) against PIN, in any letter case. Sets WHYKIT, the one
+rem line saying so, when it does not match or cannot be read; the caller then deletes the download and runs nothing.
+set "GOT=" & set "FOUND=none"
+for /f "usebackq skip=1 delims=" %%h in (`call "%SYS%\certutil.exe" -hashfile "%~1" SHA256 2^>nul`) do if not defined GOT set "GOT=%%h"
+if defined GOT set "GOT=%GOT: =%"
+if defined GOT if /i "%GOT%"=="%PIN%" exit /b 0
+if defined GOT if not "%GOT:~63,1%"=="" if "%GOT:~64,1%"=="" set "FOUND=%GOT:~0,12%"
+set "WHYKIT=The kit at the download address is not the one this launcher was made for (expected %PIN:~0,12%, found %FOUND%). It may be a newer kit, or it may have been changed. It was not used, and the download was removed. Ask whoever gave you the kit."
+exit /b 0
 :kitver
 rem The version of a kit folder or kit zip, and whether it is KIT_NEED or newer. Reads only.
 set "KV=" & set "KOK="

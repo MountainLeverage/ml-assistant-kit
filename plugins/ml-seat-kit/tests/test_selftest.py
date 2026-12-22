@@ -8,13 +8,17 @@ import io
 import json
 import os
 import pathlib
+import sys
 import tempfile
 import unittest
 from contextlib import redirect_stdout
+from unittest import mock
 
 from tests import _helpers
 from tests.test_adopt import AdoptBase, listing
 import seat_setup as s
+
+WIN = sys.platform == "win32"
 
 FAKE_SUITE = '''import unittest
 
@@ -220,7 +224,7 @@ class Report(unittest.TestCase):
                                  "and 2 more; full output in %s" % (self.kit_home / "selftest-last.txt"))
         text = (self.kit_home / "selftest-last.txt").read_text(encoding="utf-8")
         self.assertTrue(text.endswith(res["output"] + res["timing"]))   # 0.1.7: the time tables follow the output
-        for want in ("Kit version: 9.9.9", "Python: ", "Windows: ", "TEMP: ",
+        for want in ("Kit version: 9.9.9", "Python: ", "%s: " % s.os_label(), "TEMP: " if WIN else "TMPDIR: ",
                      "FAIL: test_a_fails", "ERROR: test_b_errors", "Traceback", "Ran 6 tests", "FAILED ("):
             self.assertIn(want, text)
 
@@ -356,11 +360,29 @@ class SelftestMode(unittest.TestCase):
         rc, out = self.run_mode(PASSING_SUITE)
         self.assertEqual(rc, 0, out)
         for want in ("Self test only: nothing was installed or set up, no plugin call was made",
-                     "Kit version:  %s" % s.kit_version(), "Python:       ", "Windows:      ",
+                     "Kit version:  %s" % s.kit_version(), "Python:       ", "Windows:      " if WIN else "macOS:        ",
                      "Tests:        3 ran, 2 passed, 0 failed, 1 skipped",
                      "Full output:  %s" % (self.kit_home / "selftest-last.txt"), "All self tests passed."):
             self.assertIn(want, out)
         self.assertNotIn("Did not pass", out)
+
+    def test_the_report_names_the_real_system(self):
+        """0.1.10 (item 13): a Mac's report said "Windows: Darwin ..." and an empty TEMP line. With the platform faked
+        as macOS (the suite itself runs in a child process, unfaked), the window and the file say macOS and TMPDIR."""
+        with mock.patch.object(sys, "platform", "darwin"), mock.patch.dict(os.environ, {"TMPDIR": "/private/tmp/x/"}):
+            rc, out = self.run_mode(PASSING_SUITE)
+            self.assertEqual(s.os_label(), "macOS")
+        self.assertEqual(rc, 0, out)
+        self.assertIn("\nmacOS:        macOS", out)       # the kernel words after it are this PC's: only a Mac says Darwin
+        self.assertNotIn("Windows:", out)
+        head = (self.kit_home / "selftest-last.txt").read_text(encoding="utf-8").split("-" * 70, 1)[0]
+        self.assertIn("\nmacOS: macOS", head)
+        self.assertIn("\nTMPDIR: /private/tmp/x/\n", head)
+        self.assertNotIn("Windows:", head)
+        self.assertNotIn("\nTEMP:", head)
+        if WIN:                                                                  # unchanged here
+            self.assertEqual(s.os_label(), "Windows")
+            self.assertTrue(s.os_version().startswith("Windows"), s.os_version())
 
     def test_a_failure_exits_1_and_names_each_test_with_its_reason(self):
         rc, out = self.run_mode(FAKE_SUITE)

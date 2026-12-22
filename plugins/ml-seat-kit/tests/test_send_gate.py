@@ -280,6 +280,51 @@ class SlackConnector(unittest.TestCase):
                 self.assertNotIn(tool, seat_setup.DENY)
                 self.assertFalse(any(name in w for w in g.SLACK_WRITES))
 
+    def test_an_unknown_slack_connector_tool_fails_closed(self):
+        """Carried fix (0.1.9): a Slack connector tool in neither list (one the connector adds later) is seen by the
+        matcher and refused, whatever its verb says. Its read tools are the only ones that pass."""
+        import seat_setup
+        self.assertEqual(sorted(g.SLACK_READS), sorted(SLACK_READS))
+        for name in ("slack_update_message", "slack_create_reminder", "slack_delete_message", "slack_set_status",
+                     "slack_list_and_post"):
+            for server in ("mcp__claude_ai_Slack__", "mcp__slack__", "mcp__SLACK__", "mcp__Team_sLaCk__"):
+                tool = server + name
+                with self.subTest(tool=tool):
+                    deny, why = g.decide({"tool_name": tool, "tool_input": {}})
+                    self.assertTrue(deny)
+                    self.assertEqual(why, g.NO_SLACK)
+                    self.assertTrue(re.fullmatch(seat_setup.GATE_MATCHER, tool))
+        for name in SLACK_READS:
+            self.assertTrue(re.fullmatch(seat_setup.GATE_MATCHER, SLACK + name))    # seen, and let through
+            self.assertEqual(g.decide({"tool_name": SLACK + name, "tool_input": {}}), (False, ""))
+
+    def test_a_seat_set_up_before_0_1_9_gets_the_new_matcher_in_its_settings(self):
+        """Fix round 2 (Guardian minor 2): the fail-closed rule reaches a seat that already has a gate hook. Setup,
+        which every start runs, replaces the kit's own gate entry and keeps the person's hooks."""
+        import pathlib
+        import seat_setup as s
+        unknown = SLACK + "slack_create_reminder"
+        old = ("mcp__.*([Ss]end|SEND|[Rr]eply|REPLY|[Ff]orward|FORWARD|[Rr]espond|RESPOND|[Rr]svp|RSVP|[Ee]vent|EVENT"
+               "|[Ii]nvit|INVIT|[Mm]eeting|MEETING|[Aa]ppointment|APPOINTMENT|" + "|".join(SLACK_WRITES) + ").*")
+        self.assertIsNone(re.fullmatch(old, unknown), "the 0.1.8 matcher never showed the gate this tool")
+        with tempfile.TemporaryDirectory() as td:
+            seat, kh = pathlib.Path(td) / "seat", pathlib.Path(td) / "seat-kit"
+            (seat / ".claude").mkdir(parents=True)
+            gate = s.gate_hook(sys.executable, kh)
+            theirs = {"matcher": "Bash", "hooks": [{"type": "command", "command": "echo hi"}]}
+            path = seat / ".claude" / "settings.json"
+            path.write_text(json.dumps({"permissions": {"deny": list(s.DENY)},
+                                        "hooks": {"PreToolUse": [dict(gate, matcher=old), theirs]}}), encoding="utf-8")
+            self.assertEqual(s.write_settings(seat, gate), "written")
+            pre = json.loads(path.read_text(encoding="utf-8"))["hooks"]["PreToolUse"]
+            self.assertEqual(pre, [theirs, gate])                           # one gate entry, the new one
+            self.assertTrue(re.fullmatch(pre[1]["matcher"], unknown))
+
+    def test_a_slack_named_tool_of_another_connector_is_not_the_slack_connector(self):
+        import seat_setup
+        tool = "mcp__claude_ai_Notes__slack_channel_history"
+        self.assertIsNone(re.fullmatch(seat_setup.GATE_MATCHER, tool))
+
 
 if __name__ == "__main__":
     unittest.main()

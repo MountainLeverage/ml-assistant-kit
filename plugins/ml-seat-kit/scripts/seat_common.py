@@ -96,5 +96,6 @@ def utf8_stdout():
 
 def py_cmd(script, *args):
     """The exact command line the assistant should run for a kit script (shown in tick output)."""
-    parts = ['python', '-I', '"%s"' % (KIT_SCRIPTS / script)] + list(args)
+    py = "python" if sys.platform == "win32" else "python3"     # 0.1.10: a Mac has python3, and no python
+    parts = [py, '-I', '"%s"' % (KIT_SCRIPTS / script)] + list(args)
     return " ".join(parts)

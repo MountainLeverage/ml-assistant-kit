@@ -26,7 +26,13 @@ def target(home=HOME):
 
 def todo(home=HOME):
     """start.command_prompt_todo's words (this file cannot import it): the kit home's launcher copy only when it is
-    there."""
+    there. 0.1.10: a Mac's words on a Mac (Terminal and Assistant.command)."""
+    if sys.platform != "win32":
+        launcher = os.path.join(home, "Assistant.command")
+        if os.path.isfile(launcher):
+            return 'open Terminal, type this line and press Return: sh "%s"' % launcher
+        return ("open Terminal, type sh and a space, drag the Assistant.command you downloaded into the Terminal "
+                "window, and press Return.")
     launcher = os.path.join(home, "Assistant.cmd")
     if os.path.isfile(launcher):
         return 'open a Command Prompt, type this line and press Enter: "%s"' % launcher

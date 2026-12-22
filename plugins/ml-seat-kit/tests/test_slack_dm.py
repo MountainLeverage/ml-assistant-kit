@@ -24,6 +24,7 @@ import sys
 import threading
 import time
 import unittest
+import unittest.mock
 import urllib.parse
 
 from tests import _helpers
@@ -98,6 +99,16 @@ OK_SEND = {"conversations.open": {"ok": True, "channel": {"id": DM_CHANNEL}},
 OK_AUTH = {"auth.test": {"ok": True, "user_id": BOT, "bot_id": "B0BOT"}}
 OK_SETUP = dict(OK_AUTH, **OK_SEND)        # round 2: set-token sends its one fixed DM before it saves anything
 WELCOME = "Your assistant's bot is set up. Notes from your assistant arrive here."
+
+
+def assert_paste_words(case, text, name=""):
+    """The paste words at the token prompt (0.1.9, a tester's first install: right-click and Ctrl+V did not paste
+    there; only Shift+Insert did). Ctrl+V and right-click are named only as keys that may not paste, never as the way
+    to paste."""
+    flat = " ".join(text.split())
+    case.assertNotRegex(flat, r"(?i)right-click to paste", name)
+    for m in re.finditer(r"(?i)ctrl\s*[+-]\s*v", flat):
+        case.assertRegex(flat[m.start():m.start() + 40], r"(?i)^ctrl\+v (may not|did not) paste", name)
 SETUP_IN = TOKEN + "\nyes\n"               # guardian G1: the token, then the person's typed yes (the DM arrived)
 SETUP_CALLS = ["auth.test", "conversations.open", "chat.postMessage"]
 
@@ -364,7 +375,7 @@ class NoBotFallback(Base):
         self.assertTrue(out.startswith("NO BOT"))
         code, out, _ = self.run_main(["fallback-line"], api=srv.url)
         self.assertEqual(code, 0)
-        self.assertIn("set up my bot", out)
+        self.assertIn("set up my bot" if WIN else "only on Windows", out)    # 0.1.10: a Mac is never offered the bot
         self.assertLess(time.monotonic() - t0, 5)
         self.assertEqual(srv.calls, [])
         self.assertFalse((self.seat / dm.TOKEN_FILE).exists())
@@ -467,21 +478,34 @@ class NeverShown(Base):
         self.outputs += [line, err.getvalue()] + asked
         self.assertEqual(len(asked), 1)
         self.assertIn("hidden", asked[0])
-        self.assertIn("right-click to paste", asked[0])      # round 3: Ctrl+V can reach a classic console as a letter
-        self.assertNotRegex(asked[0], r"(?i)ctrl")
+        # 0.1.9, a tester's first install: right-click and Ctrl+V did not paste at this prompt; only Shift+Insert did
+        self.assertIn("Shift+Insert", asked[0])
+        assert_paste_words(self, asked[0])
         self.assertTrue(line.startswith("BOT SET UP"))
 
-    def test_a_token_that_is_not_a_bot_token_says_right_click_to_paste(self):
+    def test_a_token_that_is_not_a_bot_token_says_shift_insert(self):
         """Round 3 (guardian minor 2): on the classic console Ctrl+V can arrive as a control character, so a good
-        token reads as "not a bot token". The refusal tells the person to right-click to paste, and nothing else."""
+        token reads as "not a bot token". 0.1.9 (a tester's first install): right-click did not paste either, so the
+        refusal tells the person to paste with Shift+Insert."""
         for given in ("\x16", "not-a-token", "xoxp-1111111111-2222222222"):
             with self.subTest(given=given):
                 with self.assertRaises(dm.Refused) as cm:
                     dm.set_token(self.seat, OWNER, stdin=io.StringIO(given + "\n"), api="http://127.0.0.1:9")
                 self.assertEqual(cm.exception.code, dm.REFUSED_ARG)
-                self.assertIn("right-click to paste", cm.exception.line)
-                self.assertNotRegex(cm.exception.line, r"(?i)ctrl")
+                self.assertIn("Shift+Insert", cm.exception.line)
+                assert_paste_words(self, cm.exception.line)
                 self.assertIn("Nothing was saved", cm.exception.line)
+        self.assertFalse((self.seat / dm.TOKEN_FILE).exists())
+
+    def test_no_token_given_says_how_to_paste(self):
+        """0.1.9 (a tester's first install): a paste that did nothing leaves an empty line. The refusal says to run the
+        line again and paste with Shift+Insert, and that nothing was saved."""
+        with self.assertRaises(dm.Refused) as cm:
+            dm.set_token(self.seat, OWNER, stdin=io.StringIO("\n"), api="http://127.0.0.1:9")
+        self.assertEqual(cm.exception.code, dm.REFUSED_ARG)
+        self.assertTrue(cm.exception.line.startswith("REFUSED: no token was given. Nothing was saved."))
+        self.assertIn("Shift+Insert", cm.exception.line)
+        assert_paste_words(self, cm.exception.line)
         self.assertFalse((self.seat / dm.TOKEN_FILE).exists())
 
 
@@ -633,6 +657,57 @@ class TokenAtRest(Base):
             self.assertIn(word, src)
 
 
+class BotOnAMac(Base):
+    """0.1.10: the assistant's own Slack bot is not in the Mac kit (its key is locked with Windows' own lock). On a Mac
+    (sys.platform faked), "set up my bot" (setup-line and set-token) is refused FIRST: before its rules are checked,
+    before the token is asked for or read, before any Slack call and before any write. The token offered on stdin is
+    this file's made-up one, and it is never read."""
+
+    def tree(self):
+        return {p.relative_to(self.root).as_posix(): (None if p.is_dir() else p.read_bytes())
+                for p in sorted(self.root.rglob("*"))}
+
+    def test_set_up_my_bot_is_refused_before_anything(self):
+        srv = self.fake(OK_AUTH)
+        for settings in ("with the rules", "without them"):
+            if settings == "without them":
+                (self.seat / ".claude" / "settings.json").write_text('{"permissions": {"deny": []}}', encoding="utf-8")
+            before = self.tree()
+            for args in (["setup-line", "--owner", OWNER], ["set-token", "--owner", OWNER]):
+                with self.subTest(settings=settings, command=args[0]):
+                    stdin = io.StringIO(TOKEN + "\nyes\n")
+                    out, err = io.StringIO(), io.StringIO()
+                    with unittest.mock.patch.object(sys, "platform", "darwin"), contextlib.redirect_stdout(out), \
+                            contextlib.redirect_stderr(err):
+                        code = dm.main(["--seat", str(self.seat)] + args, stdin=stdin, api=srv.url, timeout=3)
+                    self.outputs += [out.getvalue(), err.getvalue()]
+                    self.assertEqual(code, dm.REFUSED_ARG)
+                    self.assertEqual(out.getvalue().strip(), dm.MAC_REFUSED)
+                    self.assertEqual(err.getvalue(), "")                        # no prompt, no question
+                    self.assertEqual(stdin.tell(), 0)                           # the token was never read
+                    self.assertEqual(self.tree(), before)                       # nothing written anywhere
+        self.assertEqual(srv.calls, [])                                         # no Slack call
+        self.assertFalse((self.seat / dm.TOKEN_FILE).exists())
+        self.assertEqual(dm.MAC_REFUSED, "REFUSED: the assistant's own Slack bot is only on Windows in this version of "
+                                         "the kit (its key is kept with a Windows lock). Nothing was asked for or "
+                                         "saved; notes stay in the chat.")
+
+    def test_the_fallback_line_never_offers_the_bot_on_a_mac(self):
+        """0.1.10 (item 10): the line said when a note stays in the chat does not invite "set up my bot" on a Mac,
+        where that is refused; it is said once per seat, and a bot file left from a Windows copy changes nothing."""
+        with unittest.mock.patch.object(sys, "platform", "darwin"):
+            first = dm.fallback_line(self.seat, today="2099-01-02")
+            self.assertEqual(first, dm.FALLBACK_LINE_MAC)
+            self.assertNotIn("set up my bot", first)
+            self.assertNotIn("set it up", first)
+            for later in ("2099-01-02", "2099-01-03"):
+                self.assertEqual(dm.fallback_line(self.seat, today=later), "", later)
+            (self.seat / dm.TOKEN_FILE).parent.mkdir(exist_ok=True)
+            (self.seat / dm.TOKEN_FILE).write_bytes(b"not a real key")         # a folder copied from a PC
+            self.assertEqual(dm.fallback_line(self.seat, today="2099-01-04"), "")
+
+
+@unittest.skipUnless(WIN, "on a Mac, set up my bot is refused before its rules are checked (BotOnAMac)")
 class BotNeedsTheRules(Base):
     """Round 1 (MEDIUM): "set up my bot" in a folder whose settings lack the bot's deny rules (one adopted with 0.1.7)
     refuses, saves nothing, calls nothing, and names the one step that adds the rules."""
@@ -1293,13 +1368,38 @@ class Words(unittest.TestCase):
             flat = " ".join(f.read_text(encoding="utf-8").split())
             self.assertNotRegex(flat, r"(?i)unlock call does not open|does not open it", f.name)
 
-    def test_the_paste_is_a_right_click_everywhere_and_ctrl_v_is_never_promised(self):
+    def test_the_paste_is_shift_insert_everywhere_and_ctrl_v_is_never_promised(self):
         """Round 3 (guardian minor 2): the token prompt is a hidden prompt in a Command Prompt window, where Ctrl+V can
-        arrive as a control character. Right-click is the only instruction, in the docs and the hand test."""
+        arrive as a control character. 0.1.9 (a tester's first install): right-click and Ctrl+V did not paste there,
+        only Shift+Insert did. Shift+Insert is the instruction in the docs, the skill, the hand test and the prompt;
+        Ctrl+V and right-click are only ever named as keys that may not paste."""
         for f in (DOCS / "SLACK_BOT.md", _helpers.KIT / "HAND_TEST.md", _helpers.KIT / "README.md", SKILL,
                   _helpers.SCRIPTS / "slack_dm.py"):
-            self.assertNotRegex(f.read_text(encoding="utf-8"), r"(?i)ctrl\s*[+-]\s*v", f.name)
-        self.assertIn("right-click to paste", " ".join((DOCS / "SLACK_BOT.md").read_text(encoding="utf-8").split()))
+            with self.subTest(f=f.name):
+                assert_paste_words(self, f.read_text(encoding="utf-8"), f.name)
+        step4 = (DOCS / "SLACK_BOT.md").read_text(encoding="utf-8").split("\n4. ", 1)[1].split("\n5. ", 1)[0]
+        skill = SKILL.read_text(encoding="utf-8").split("## Your own Slack bot", 1)[1].split("\n## ", 1)[0]
+        hand = (_helpers.KIT / "HAND_TEST.md").read_text(encoding="utf-8").split("\n33. ", 1)[1].split("\n34. ", 1)[0]
+        for name, text in (("SLACK_BOT.md step 4", step4), ("SKILL.md bot section", skill), ("HAND_TEST 33", hand),
+                           ("the prompt", dm.PROMPT)):
+            flat = " ".join(text.split())
+            self.assertIn("Shift+Insert", flat, name)
+            self.assertRegex(flat, r"(?i)right-click and Ctrl\+V (may not|did not) paste", name)
+
+    def test_slack_step_one_survives_a_new_create_app_screen(self):
+        """0.1.9 (a tester's first install): Slack's Create New App screen no longer matched "then From a manifest".
+        Step 1 names no one choice: any choice that ends at a box to paste a manifest, then the workspace, the YAML
+        tab, paste, and a stop at "Request to Install" if it appears."""
+        step1 = (DOCS / "SLACK_BOT.md").read_text(encoding="utf-8").split("\n1. ", 1)[1].split("\n2. ", 1)[0]
+        flat = " ".join(step1.split())
+        self.assertNotIn("then From a manifest", flat)
+        for want in ("Create New App", "box where you paste", "workspace", "YAML tab", "show the bot manifest",
+                     "My Assistant", "Request to Install"):
+            self.assertIn(want, flat)
+        self.assertRegex(flat, r"(?i)any (choice|option) that (ends|leads)")
+        self.assertRegex(flat, r"Request to Install\" (appears|shows)[^.]*, stop")
+        skill = SKILL.read_text(encoding="utf-8").split("## Your own Slack bot", 1)[1].split("\n## ", 1)[0]
+        self.assertNotIn("From a manifest", skill)              # the skill shows SLACK_BOT.md; it names no screen choice
 
     def test_the_rule_counts_in_the_docs_are_the_kits(self):
         """Round 3: every count of new rules a person reads is the kit's real count (Write rule gone: 21 new, 6 for

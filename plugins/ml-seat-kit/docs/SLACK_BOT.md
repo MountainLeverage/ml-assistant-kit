@@ -5,8 +5,11 @@ assistant also sends them to you as a direct message, and Slack notifies you. Th
 you. The token itself could message anyone in your workspace, so it is a secret. The bot cannot read your Slack, and
 it does not answer if you write to it.
 
-1. Open api.slack.com/apps, click Create New App, then From a manifest, and pick your workspace. Ask your assistant
-   to "show the bot manifest", change "My Assistant" in it to your assistant's name, paste it, then Create.
+1. Open api.slack.com/apps and click Create New App. Slack renames the choices on that screen from time to time, so
+   pick any choice that ends at a box where you paste an app manifest. Pick your workspace when it asks, then
+   choose the YAML tab. Ask your assistant to "show the bot manifest", change
+   "My Assistant" in it to your assistant's name, paste it into that box, then Create. If "Request to Install"
+   appears at any point, stop there and read step 2.
 2. Click Install to Workspace, then Allow. If the button says "Request to Install" instead, your workspace lets
    only an admin approve new apps. Clicking it sends the request to your Slack admins. Tell the person who set up
    your assistant, and wait for the approval before you go on. Nothing breaks while you wait: your assistant keeps
@@ -14,8 +17,9 @@ it does not answer if you write to it.
 3. Open OAuth & Permissions and copy the Bot User OAuth Token (it starts with xoxb-).
 4. Say "set up my bot" to your assistant, in its window, however you start it (the desktop shortcut, or your own
    launcher if your folder was adopted). It gives you one line: open a Command Prompt (Windows key, type cmd,
-   Enter), paste the line, press Enter, then right-click to paste the token when it asks. The token stays hidden,
-   so you see nothing while you paste; press Enter after the right-click.
+   Enter), paste the line with Shift+Insert (hold Shift and press Insert; on some laptops the key reads Ins), press
+   Enter, then paste the token the same way, with Shift+Insert, when it asks. Right-click and Ctrl+V may not paste
+   at that prompt. The token stays hidden, so you see nothing while you paste; press Enter after Shift+Insert.
    Then the bot sends you one message in Slack: "Your assistant's bot is set up. Notes from your assistant arrive
    here." Check Slack now. If it arrived, type yes in the window and press Enter: only then is the bot saved. If it
    did not arrive, just press Enter: nothing is saved, and you say "set up my bot" again. If Slack would not take

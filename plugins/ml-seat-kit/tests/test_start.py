@@ -9,6 +9,7 @@ start.py on identical kit homes and compares their lines. Shortcuts makes REAL W
 """
 import argparse
 import builtins
+import hashlib
 import io
 import json
 import os
@@ -23,7 +24,7 @@ from contextlib import redirect_stdout
 from unittest import mock
 
 from tests import _helpers
-from tests.test_kit_place import LAUNCHER, NEED, ROOT, make_tree, make_zip
+from tests.test_kit_place import LAUNCHER, NEED, ROOT, make_tree, make_zip, newer_than
 from tests.test_remove import Base, make_lnk
 import seat_common
 import seat_remove as r
@@ -31,9 +32,28 @@ import seat_setup as s
 import start
 import tick
 
+import make_kit  # noqa: E402  (tools/, put on sys.path by tests.test_kit_place)
+
 WIN = sys.platform == "win32"
 ADDRESS = "https://kits.example.com/seat-kit.zip"
 PLACEHOLDER = b'set "KIT_SOURCE=PUT-KIT-ZIP-ADDRESS-HERE"'
+SERVED = b"PK a kit zip"                                      # what the stand-in curl writes
+PIN = hashlib.sha256(SERVED).hexdigest()                      # 0.1.9: the kit hash the launcher copy carries
+SHA_PLACEHOLDER = b'set "KIT_SHA256=PUT-KIT-' + b'SHA256-HERE"'
+NO_PIN = ("   This launcher carries no kit hash, so no newer kit was looked for. Run a newer Assistant.cmd to "
+          "update.")
+NO_HTTP = ("   This launcher downloads a kit only over https, and its address starts with http://, so nothing was "
+           "downloaded.")
+MISMATCH = ("   The kit at the download address is not the one this launcher was made for (expected %s, found %s). It "
+            "may be a newer kit, or it may have been changed. It was not used, and the download was removed. Ask "
+            "whoever gave you the kit.")   # 0.1.9 push 2: a routine release at the old address must not read as tampering
+NOT_MADE_FOR = "is not the one this launcher was made for"
+# 0.1.9 push 3: a seat whose kit-home copy has no pin starts this way EVERY time, so step 3 ends neutrally, never as
+# "not done", and the one note under it reads as information, not as a failure (Guardian minor at 114eb58).
+NO_PIN_STEP = "Step 3 of 6: getting the assistant kit ... using the kit already on this laptop"
+NO_PIN_NOTE = ("   This launcher carries no kit hash, so it does not look for a newer kit; a newer Assistant.cmd from "
+               "whoever set up your assistant does.")
+FAILURE_WORDS = ("not done", "stopped", "did not", "could not", "failed", "error", "not there")
 
 
 def kit_folder(folder, version):
@@ -44,6 +64,42 @@ def kit_folder(folder, version):
                                                       encoding="utf-8")
     (p / "scripts").mkdir()
     (p / "scripts" / "seat_setup.py").write_text("raise SystemExit('never run in this test')\n", encoding="utf-8")
+
+
+CURL_NAMES = ("curl.exe", "curl")       # 0.1.10: Windows' own curl.exe, or the curl a Mac finds on PATH
+
+
+def on_a_mac():
+    """0.1.10: the platform seam the Mac twins fake. Every start.py guard reads sys.platform at the time of the call, so
+    patching it for one test runs the real functions down their Mac path (shutil.which then looks the POSIX way too:
+    no PATHEXT). What only a real Mac shows: real execute bits, a real HOME, real forward-slash paths."""
+    p = mock.patch.object(sys, "platform", "darwin")
+    return p
+
+
+def mac_shape(test, home, base):
+    """The environment and stand-ins a Mac start sees: HOME and PATH only (no USERPROFILE, APPDATA or SystemRoot),
+    claude with no .exe, curl on PATH, and the usual install places moved into the test's own folder."""
+    usr = base / "usr" / "bin"
+    usr.mkdir(parents=True)
+    curl = usr / "curl"
+    curl.write_bytes(b"")
+    os.chmod(str(curl), 0o755)
+    places = ((("~", ".local", "bin", "claude"), "native install"),
+              ((str(base / "opt" / "homebrew" / "bin" / "claude"),), "Homebrew install"),
+              ((str(base / "usr" / "local" / "bin" / "claude"),), "Homebrew or npm install"),
+              start.MAC_CLAUDE[-1])
+    p = mock.patch.object(start, "MAC_CLAUDE", places)
+    p.start()
+    test.addCleanup(p.stop)
+    return {"HOME": str(home), "PATH": str(usr)}, str(curl)
+
+
+def stand_in(path):
+    """An empty stand-in program: never run, only found (a Mac's lookup also wants the execute bit)."""
+    path.write_bytes(b"")
+    os.chmod(str(path), 0o755)
+    return path
 
 
 class FakeSubprocess:
@@ -58,11 +114,11 @@ class FakeSubprocess:
         argv = [str(a) for a in argv]
         self.calls.append((argv, kw))
         exe = os.path.basename(argv[0]).lower()
-        if exe == "curl.exe":
+        if exe in CURL_NAMES:
             if self.rc.get("curl") == "missing":       # no curl.exe at System32: what subprocess.call raises
                 raise FileNotFoundError(2, "The system cannot find the file specified")
             if self.rc.get("curl", 0) == 0:
-                pathlib.Path(argv[argv.index("-o") + 1]).write_bytes(b"PK a kit zip")
+                pathlib.Path(argv[argv.index("-o") + 1]).write_bytes(SERVED)
             return self.rc.get("curl", 0)
         if exe.startswith("python") and argv[2].lower().endswith(".zip"):
             if self.rc.get("zip", 0) == 0:
@@ -80,21 +136,26 @@ class FakeSubprocess:
 
 class StartFlow(unittest.TestCase):
     def setUp(self):
+        self.win = sys.platform == "win32"          # 0.1.10: the shape follows the platform (StartFlowOnAMac fakes it)
         self.td = tempfile.TemporaryDirectory()
         self.base = _helpers.real(self.td) / "with space"
         self.home = self.base / "home"
         self.kh = self.home / "AppData" / "Local" / "seat-kit"
         self.seats = self.home / "Assistant"
-        self.claude = self.home / ".local" / "bin" / "claude.exe"
+        self.claude = self.home / ".local" / "bin" / ("claude.exe" if self.win else "claude")
         for d in (self.kh, self.claude.parent, self.home / "AppData" / "Roaming"):
             d.mkdir(parents=True)
-        self.claude.write_bytes(b"")
+        stand_in(self.claude)
         kit_folder(self.kh / "kits" / "0.1.7", "0.1.7")
         (self.kh / "kit.txt").write_bytes(b"0.1.7\r\n")
         self.keep_launcher(ADDRESS)
-        self.env = {"USERPROFILE": str(self.home), "APPDATA": str(self.home / "AppData" / "Roaming"),
-                    "LOCALAPPDATA": str(self.home / "AppData" / "Local"), "SystemRoot": ROOT,
-                    "PATH": os.path.join(ROOT, "System32")}
+        if self.win:
+            self.env = {"USERPROFILE": str(self.home), "APPDATA": str(self.home / "AppData" / "Roaming"),
+                        "LOCALAPPDATA": str(self.home / "AppData" / "Local"), "SystemRoot": ROOT,
+                        "PATH": os.path.join(ROOT, "System32")}
+            self.curl = os.path.join(ROOT, "System32", "curl.exe")
+        else:
+            self.env, self.curl = mac_shape(self, self.home, self.base)
         self.fake = FakeSubprocess(self.kh, self.seats)
         self.saved = (start.subprocess, builtins.input)
         start.subprocess = self.fake
@@ -105,11 +166,30 @@ class StartFlow(unittest.TestCase):
         start.subprocess, builtins.input = self.saved
         self.td.cleanup()
 
-    def keep_launcher(self, address):
-        """The launcher's own copy in the kit home, as a launcher with this download address leaves it."""
+    def no_pin(self, line):
+        """0.1.10: start.py's no-pin lines name this system's launcher (Assistant.command on a Mac)."""
+        return line if self.win else line.replace("Assistant.cmd", "Assistant.command")
+
+    def keep_launcher(self, address, pin=PIN):
+        """The launcher's own copy in the kit home, as a launcher with this download address (and, since 0.1.9, this
+        kit hash) leaves it. 0.1.10, a Mac: the Mac launcher's copy, Assistant.command, stamped the same way."""
+        if not self.win:
+            data = (LAUNCHER / "Assistant.command").read_bytes()
+            if address:
+                data = data.replace(b"PUT-KIT-ZIP-ADDRESS-HERE", address.encode("ascii"))
+            if address and pin:
+                data = data.replace(b"PUT-KIT-" + b"SHA256-HERE", pin.encode("ascii"))
+            (self.kh / "Assistant.command").write_bytes(data)
+            return
         data = (LAUNCHER / "Assistant.cmd").read_bytes()
         if address:
             data = data.replace(PLACEHOLDER, ('set "KIT_SOURCE=%s"' % address).encode("ascii"))
+        if address and pin:
+            line = ('set "KIT_SHA256=%s"' % pin).encode("ascii")
+            if SHA_PLACEHOLDER in data:
+                data = data.replace(SHA_PLACEHOLDER, line)
+            else:                                   # a launcher from before 0.1.9 has no pin line of its own
+                data = data.replace(b'set "KIT_NEED=', line + b'\r\nset "KIT_NEED=', 1)
         (self.kh / "Assistant.cmd").write_bytes(data)
 
     def run_start(self, *extra):
@@ -136,8 +216,9 @@ class StartFlow(unittest.TestCase):
         self.assertEqual((dl.parent, err.parent), (self.kh, self.kh))
         self.assertRegex(dl.name, r"^dl-\d+\.zip$")
         self.assertEqual(err.name, dl.stem + ".txt")
-        self.assertEqual(curl, [os.path.join(ROOT, "System32", "curl.exe"), "-fsSL", "--retry", "2", "--retry-delay",
-                                "1", "--stderr", str(err), ADDRESS, "-o", str(dl)])
+        self.assertEqual(curl, [self.curl, "-fsSL", "--proto", "=https",
+                                "--proto-redir", "=https", "--retry", "2", "--retry-delay", "1", "--stderr", str(err),
+                                ADDRESS, "-o", str(dl)])
         self.assertEqual(unzip, [sys.executable, "-I", str(dl), "--kit-home", str(self.kh)])
         self.assertEqual(unzip_kw.get("stderr"), subprocess.DEVNULL)               # as the launcher's 2>nul
         self.assertEqual(setup, self.setup_argv("0.1.8"))                           # the kit just put in place
@@ -146,7 +227,8 @@ class StartFlow(unittest.TestCase):
         env = claude_kw["env"]
         self.assertEqual(env["MCP_TIMEOUT"], "90000")
         self.assertEqual(env["PATH"].split(os.pathsep)[:3],
-                         [os.path.dirname(sys.executable), str(self.claude.parent), os.path.join(ROOT, "System32")])
+                         [os.path.dirname(sys.executable), str(self.claude.parent),
+                          self.env["PATH"].split(os.pathsep)[0]])
         self.assertFalse(dl.exists() or err.exists())                               # the download is not kept
         for want in ("Step 1 of 6: checking for Claude Code ... found (native install: %s)" % self.claude,
                      "Step 2 of 6: checking for Python ... found",
@@ -168,7 +250,7 @@ class StartFlow(unittest.TestCase):
                 if address is None:
                     self.keep_launcher(None)                                        # the placeholder: no address
                 else:
-                    os.remove(str(self.kh / "Assistant.cmd"))                       # no copy kept at all
+                    os.remove(str(self.kh / start.launcher_name()))                 # no copy kept at all
                 rc, lines = self.run_start()
                 self.assertEqual(rc, 0, lines)
                 self.assertEqual(self.argvs()[0], self.setup_argv("0.1.7"))         # no curl, no download
@@ -206,37 +288,162 @@ class StartFlow(unittest.TestCase):
         self.assertEqual(self.argvs()[1], self.setup_argv("0.1.7"))
         self.assertEqual(sorted(p.name for p in self.kh.iterdir() if p.name.startswith("dl-")), [])
 
+    def test_a_kit_that_does_not_match_the_pin_is_deleted_and_never_run(self):
+        """0.1.9: the download is hashed before it runs. A mismatch deletes it, runs nothing from it, says so in one
+        line, and the start goes on with the kit already in place, as after a download that did not work."""
+        self.keep_launcher(ADDRESS, pin="0123456789ab" + "0" * 52)
+        rc, lines = self.run_start()
+        self.assertEqual(rc, 0, lines)
+        self.assertEqual(self.argvs()[0][0], self.curl)
+        self.assertEqual(len(self.fake.calls), 3)                                   # curl, setup, claude: no zip
+        self.assertEqual(self.argvs()[1], self.setup_argv("0.1.7"))
+        self.assertEqual(sorted(p.name for p in self.kh.iterdir() if p.name.startswith("dl-")), [])
+        i = lines.index("Step 3 of 6: getting the assistant kit ... not done")
+        self.assertEqual(lines[i + 1], MISMATCH % ("0123456789ab", PIN[:12]))
+        self.assertEqual(len([ln for ln in lines if NOT_MADE_FOR in ln]), 1)
+        self.assertIn("   Using the kit already on this laptop.", lines)
+        self.assertFalse((self.kh / "kits" / "0.1.8").exists())
+
+    def test_the_pin_matches_in_any_letter_case(self):
+        self.keep_launcher(ADDRESS, pin=PIN.upper())
+        rc, lines = self.run_start()
+        self.assertEqual(rc, 0, lines)
+        self.assertEqual(self.argvs()[2], self.setup_argv("0.1.8"))                 # the zip ran, then its setup
+
+    def test_a_launcher_copy_with_no_pin_downloads_nothing(self):
+        """0.1.9: a seat first set up with 0.1.7 or 0.1.8 has a launcher copy with no pin. Nothing is downloaded with
+        it, and the start goes on with the kit in place: it must keep starting."""
+        self.keep_launcher(ADDRESS, pin=None)
+        rc, lines = self.run_start()
+        self.assertEqual(rc, 0, lines)
+        self.assertEqual(self.argvs()[0], self.setup_argv("0.1.7"))                 # no curl at all
+        i = lines.index(NO_PIN_STEP)
+        self.assertEqual(lines[i + 1:i + 3], [self.no_pin(NO_PIN_NOTE),
+                                              "Kit in use: 0.1.7 (%s)" % (self.kh / "kits" / "0.1.7")])
+
+    def test_a_no_pin_start_reads_as_routine_not_as_a_failure(self):
+        """0.1.9 push 3 (Guardian minor at 114eb58): any 0.1.7 or 0.1.8 seat that reached 0.1.9 through the old
+        unpinned address starts this way every time. Nothing in its start may read as a step that did not work."""
+        self.keep_launcher(ADDRESS, pin=None)
+        rc, lines = self.run_start()
+        self.assertEqual(rc, 0, lines)
+        self.assertNotIn(self.no_pin(NO_PIN), lines)                                 # the old "Run a newer" line
+        self.assertNotIn("   Using the kit already on this laptop.", lines)         # said once, in the step line
+        self.assertNotIn("   The kit folder is %s" % self.kh, lines)
+        for ln in lines:
+            for word in FAILURE_WORDS:
+                self.assertNotIn(word, ln.lower(), ln)
+        self.assertEqual(self.paused, [])
+
+    def test_a_no_pin_start_with_no_kit_in_place_still_stops_plainly(self):
+        """The neutral line is only for a start that goes on with a kit. With none usable, step 3 says not done and
+        why, as before, and stops."""
+        self.keep_launcher(ADDRESS, pin=None)
+        (self.kh / "kit.txt").write_bytes(b"0.0.1\r\n")                            # names a kit that is not there
+        rc, lines = self.run_start()
+        self.assertEqual(rc, 1, lines)
+        i = lines.index("Step 3 of 6: getting the assistant kit ... not done")
+        self.assertEqual(lines[i + 1:i + 3], [self.no_pin(NO_PIN), "   The kit folder is %s" % self.kh])
+        self.assertIn("Stopped at step 3: kit.txt names a kit folder that is not there.", lines)
+        self.assertNotIn(NO_PIN_STEP, lines)
+
+    def test_a_plain_http_address_is_refused(self):
+        self.keep_launcher("http://kits.example.com/seat-kit.zip")
+        rc, lines = self.run_start()
+        self.assertEqual(rc, 0, lines)
+        self.assertEqual(self.argvs()[0], self.setup_argv("0.1.7"))                 # no curl at all
+        self.assertIn(NO_HTTP, lines)
+
+    def test_curl_is_found_under_systemroot_in_any_letter_case(self):
+        """Carried fix: the environment may spell it SYSTEMROOT. curl.exe is then looked for there, never under a
+        guessed Windows folder. 0.1.10, on a Mac: curl is the one on PATH, else the one macOS ships, /usr/bin/curl;
+        SystemRoot means nothing there."""
+        if self.win:
+            root = str(self.base / "Win")
+            del self.env["SystemRoot"]
+            self.env["SYSTEMROOT"] = root
+            self.run_start()
+            self.assertEqual(self.argvs()[0][0], os.path.join(root, "System32", "curl.exe"))
+            return
+        self.env["SYSTEMROOT"] = str(self.base / "Win")
+        self.run_start()
+        self.assertEqual(self.argvs()[0][0], self.curl)                             # from PATH
+        self.fake.calls = []
+        os.remove(self.curl)
+        self.run_start()
+        self.assertEqual(self.argvs()[0][0], "/usr/bin/curl")                       # none on PATH: macOS's own
+
     def test_claude_missing_stops_with_the_command_prompt_line_and_installs_nothing(self):
+        """0.1.10: the words fit the system. A Mac is told to open Terminal, never a Command Prompt."""
         self.claude.unlink()
+        if self.win:
+            launcher = self.kh / "Assistant.cmd"
+            with_copy = 'What to do: open a Command Prompt, type this line and press Enter: "%s"' % launcher
+            without = ("What to do: open a Command Prompt in the folder that holds the Assistant.cmd you downloaded, "
+                       "type Assistant.cmd and press Enter.")
+        else:
+            launcher = self.kh / "Assistant.command"
+            launcher.write_bytes(b"#!/bin/bash\n")
+            with_copy = 'What to do: open Terminal, type this line and press Return: sh "%s"' % launcher
+            without = ("What to do: open Terminal, type sh and a space, drag the Assistant.command you downloaded "
+                       "into the Terminal window, and press Return.")
         rc, lines = self.run_start()
         self.assertEqual(rc, 1, lines)
         self.assertEqual(self.fake.calls, [])                                       # nothing started at all
         self.assertIn("Step 1 of 6: checking for Claude Code ... not found", lines)
         self.assertIn("Stopped at step 1: Claude Code was not found where the kit looks, and a start from the "
                       "shortcut never installs anything.", lines)
-        self.assertIn('What to do: open a Command Prompt, type this line and press Enter: "%s"'
-                      % (self.kh / "Assistant.cmd"), lines)
+        self.assertIn(with_copy, lines)
         self.assertEqual(len(self.paused), 1)                                       # the window stays open
-        os.remove(str(self.kh / "Assistant.cmd"))
+        os.remove(str(launcher))
         rc, lines = self.run_start()
         self.assertEqual(rc, 1, lines)
-        self.assertIn("What to do: open a Command Prompt in the folder that holds the Assistant.cmd you downloaded, "
-                      "type Assistant.cmd and press Enter.", lines)
+        self.assertIn(without, lines)
+        if not self.win:
+            self.assertFalse(any("Command Prompt" in ln or "Assistant.cmd" in ln for ln in lines), lines)
 
     def test_claude_is_found_where_the_launcher_looks(self):
+        """Windows: the native install, npm's claude.exe then claude.cmd, then PATH. 0.1.10, a Mac: PATH first (the
+        native installer and Homebrew put claude there), then the usual places in order: ~/.local/bin, Homebrew's
+        /opt/homebrew/bin, then /usr/local/bin (moved into the test's folder here; NOT VERIFIED on a real Mac)."""
         self.claude.unlink()
-        npm = self.home / "AppData" / "Roaming" / "npm"
-        npm.mkdir()
-        (npm / "claude.cmd").write_bytes(b"")
         elsewhere = self.base / "elsewhere"
         elsewhere.mkdir()
-        (elsewhere / "claude.exe").write_bytes(b"")
         self.env["PATH"] += os.pathsep + str(elsewhere)
-        self.assertEqual(start.find_claude(self.env), (str(npm / "claude.cmd"), "npm install"))
-        (npm / "claude.cmd").unlink()
-        self.assertEqual(start.find_claude(self.env), (str(elsewhere / "claude.exe"), "on PATH"))
-        (elsewhere / "claude.exe").unlink()
+        if self.win:
+            npm = self.home / "AppData" / "Roaming" / "npm"
+            npm.mkdir()
+            stand_in(npm / "claude.cmd")
+            stand_in(elsewhere / "claude.exe")
+            self.assertEqual(start.find_claude(self.env), (str(npm / "claude.cmd"), "npm install"))
+            (npm / "claude.cmd").unlink()
+            self.assertEqual(start.find_claude(self.env), (str(elsewhere / "claude.exe"), "on PATH"))
+            (elsewhere / "claude.exe").unlink()
+            self.assertEqual(start.find_claude(self.env), (None, None))
+            return
+        brew = self.base / "opt" / "homebrew" / "bin" / "claude"
+        usr_local = self.base / "usr" / "local" / "bin" / "claude"
+        for p in (brew, usr_local):
+            p.parent.mkdir(parents=True)
+            stand_in(p)
+        stand_in(self.claude)
+        stand_in(elsewhere / "claude")
+        self.assertEqual(start.find_claude(self.env), (str(elsewhere / "claude"), "on PATH"))
+        (elsewhere / "claude").unlink()
+        self.assertEqual(start.find_claude(self.env), (str(self.claude), "native install"))
+        self.claude.unlink()
+        self.assertEqual(start.find_claude(self.env), (str(brew), "Homebrew install"))
+        brew.unlink()
+        self.assertEqual(start.find_claude(self.env), (str(usr_local), "Homebrew or npm install"))
+        usr_local.unlink()
+        old = self.home / ".claude" / "local" / "claude"                            # the old local install, last
+        old.parent.mkdir(parents=True, exist_ok=True)
+        stand_in(old)
+        self.assertEqual(start.find_claude(self.env), (str(old), "older local install"))
+        old.unlink()
+        (elsewhere / "claude.exe").write_bytes(b"")                                 # a Windows name means nothing
         self.assertEqual(start.find_claude(self.env), (None, None))
+        self.assertEqual(start.find_claude({"PATH": self.env["PATH"]}), (None, None))   # no HOME: no ~ place
 
     def test_a_setup_that_stops_ends_the_start(self):
         self.fake.rc["setup"] = 1
@@ -265,7 +472,7 @@ class StartFlow(unittest.TestCase):
         """Round 5 (guardian N2): nothing fetched (curl), nothing put in place (the zip or kit_place.py), no download
         file left, and the only programs run are setup and Claude Code."""
         for argv in self.argvs():
-            self.assertNotEqual(os.path.basename(argv[0]).lower(), "curl.exe", argv)
+            self.assertNotIn(os.path.basename(argv[0]).lower(), CURL_NAMES, argv)
             self.assertFalse(any(a.lower().endswith((".zip", "kit_place.py")) for a in argv), argv)
         self.assertEqual(sorted(p.name for p in self.kh.iterdir() if p.name.startswith("dl-")), [])
 
@@ -308,8 +515,128 @@ class StartFlow(unittest.TestCase):
         """The desktop shortcut and the Command Prompt line carry no flag: as in 0.1.7, they fetch and place."""
         rc, lines = self.run_start()
         self.assertEqual(rc, 0, lines)
-        self.assertEqual(os.path.basename(self.argvs()[0][0]).lower(), "curl.exe")
+        self.assertEqual(self.argvs()[0][0], self.curl)
         self.assertIn("Kit in use: 0.1.8 (%s)" % (self.kh / "kits" / "0.1.8"), lines)
+
+
+class StartFlowOnAMac(StartFlow):
+    """0.1.10: every StartFlow test again, with the platform faked as macOS (sys.platform, read by start.py's guards and
+    by shutil.which) and a Mac's environment and stand-ins (mac_shape). On a real Mac StartFlow itself runs this shape;
+    this twin is how a Windows run shows the Mac path. What it cannot show: real execute bits, a real HOME and
+    forward-slash paths (the paths here are Windows paths), and where Claude Code really installs on a Mac."""
+
+    def setUp(self):
+        p = on_a_mac()
+        p.start()
+        self.addCleanup(p.stop)
+        StartFlow.setUp(self)
+
+    def test_the_default_folders_are_a_macs(self):
+        """With no SEAT_KIT_HOME or SEAT_HOME, a Mac's kit home is ~/Library/Application Support/seat-kit and its
+        assistants live in ~/Assistant, from HOME; never a Windows variable."""
+        seen = []
+        orig = start.start
+        try:
+            start.start = lambda kit_home, seat_home, ask, env, update=True: seen.append((kit_home, seat_home)) or 0
+            self.assertEqual(start.main([], env=self.env), 0)
+        finally:
+            start.start = orig
+        self.assertEqual(seen, [(os.path.join(str(self.home), "Library", "Application Support", "seat-kit"),
+                                 os.path.join(str(self.home), "Assistant"))])
+        self.assertFalse(start.windows())                                           # the seam really is faked
+
+
+class ServingCurl:
+    """Stands in for the subprocess module inside start.py: curl.exe "downloads" a zip the test made; every other
+    program (the zip itself, the kit's stand-in setup) really runs, and what it prints goes into this start's lines."""
+    DEVNULL = subprocess.DEVNULL
+
+    def __init__(self, serve):
+        self.serve, self.curls = serve, []
+
+    def call(self, argv, **kw):
+        argv = [str(a) for a in argv]
+        if os.path.basename(argv[0]).lower() in CURL_NAMES:
+            self.curls.append(argv)
+            shutil.copyfile(str(self.serve), argv[argv.index("-o") + 1])
+            return 0
+        r = subprocess.run(argv, stdout=subprocess.PIPE, stderr=kw.get("stderr"), text=True, errors="replace",
+                           stdin=subprocess.DEVNULL, timeout=120, cwd=kw.get("cwd"), env=kw.get("env"))
+        sys.stdout.write(r.stdout)
+        return r.returncode
+
+
+class StaleKitHome(unittest.TestCase):
+    """0.1.9 fix round 1 (Guardian minor 1): a seat whose kit-home launcher copy still names an OLDER kit (address and
+    pin), while a newer kit is in use (put there by a newer Assistant.ps1 run directly), is never downgraded by an
+    ordinary start. The older zip is downloaded and matches its pin, and its own placer keeps the newer kit. Real
+    fixture zips and the real placer; only curl is a stand-in."""
+
+    def setUp(self):
+        self.td = tempfile.TemporaryDirectory()
+        self.base = _helpers.real(self.td) / "with space"
+        self.home = self.base / "home"
+        self.kh = self.home / "AppData" / "Local" / "seat-kit"
+        self.seats = self.base / "seats"
+        win = sys.platform == "win32"                          # 0.1.10: StaleKitHomeOnAMac fakes a Mac
+        claude = self.home / ".local" / "bin" / ("claude.exe" if win else "claude")   # found, never run (a dry open)
+        for d in (self.kh, claude.parent, self.home / "AppData" / "Roaming"):
+            d.mkdir(parents=True)
+        stand_in(claude)
+        self.newer = newer_than(NEED)
+        r = subprocess.run([sys.executable, "-I", str(make_zip(self.base / "newer.zip", self.newer)), "--kit-home",
+                            str(self.kh)], capture_output=True, text=True, timeout=120, stdin=subprocess.DEVNULL)
+        self.assertEqual((r.returncode, r.stdout.strip()), (0, "done"), r.stdout + r.stderr)
+        self.older = make_zip(self.base / "older.zip", NEED)
+        pin = hashlib.sha256(self.older.read_bytes()).hexdigest()
+        name = "Assistant.cmd" if win else "Assistant.command"  # 0.1.10: a Mac keeps the Mac launcher's copy
+        data = make_kit.stamp_release((LAUNCHER / name).read_bytes(), ADDRESS, pin, name)
+        (self.kh / name).write_bytes(data)                     # the stale copy: the older kit's address and pin
+        if win:
+            self.env = {"USERPROFILE": str(self.home), "APPDATA": str(self.home / "AppData" / "Roaming"),
+                        "LOCALAPPDATA": str(self.home / "AppData" / "Local"), "SystemRoot": ROOT,
+                        "PATH": os.path.join(ROOT, "System32")}
+        else:
+            self.env = mac_shape(self, self.home, self.base)[0]
+        self.env.update(SEAT_HOME=str(self.seats), SEAT_KIT_DRY_OPEN="1")
+        self.curl = ServingCurl(self.older)
+        self.saved = start.subprocess
+        start.subprocess = self.curl
+
+    def tearDown(self):
+        start.subprocess = self.saved
+        self.td.cleanup()
+
+    @_helpers.allow_seconds(360)     # set-up places the newer kit, then the older zip and the setup run: 3 x 120 s
+    def test_an_ordinary_start_keeps_the_newer_kit_in_use(self):
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            rc = start.main(["--kit-home", str(self.kh)], env=self.env)
+        lines = buf.getvalue().splitlines()
+        self.assertEqual(rc, 0, lines)
+        self.assertEqual(len(self.curl.curls), 1, lines)                 # the older zip was fetched and matched
+        kept = ("   The kit offered (%s) is older than the one in use (%s), so the kit in use was kept."
+                % (NEED, self.newer))
+        self.assertEqual(lines.count(kept), 1, lines)
+        self.assertNotIn("   The kit that was fetched could not put itself in place (a kit older than 0.1.4 cannot).",
+                         lines)
+        self.assertIn("   Using the kit already on this laptop.", lines)
+        self.assertIn("Kit in use: %s (%s)" % (self.newer, self.kh / "kits" / self.newer), lines)
+        self.assertEqual((self.kh / "kit.txt").read_text(encoding="ascii").strip(), self.newer)
+        self.assertFalse((self.kh / "kits" / NEED).exists())
+        self.assertEqual((self.kh / "stub-ran.txt").read_text(encoding="utf-8"), "%s start\n" % self.newer)
+        self.assertEqual(sorted(p.name for p in self.kh.iterdir() if p.name.startswith("dl-")), [])
+
+
+class StaleKitHomeOnAMac(StaleKitHome):
+    """0.1.10: the same, with the platform faked as macOS in this process (start.py's lookups and curl from PATH). The
+    placer and the stand-in setup it runs are real child processes, so they run as this system's Python."""
+
+    def setUp(self):
+        p = on_a_mac()
+        p.start()
+        self.addCleanup(p.stop)
+        StaleKitHome.setUp(self)
 
 
 class Stub(unittest.TestCase):
@@ -338,29 +665,53 @@ class Stub(unittest.TestCase):
         self.assertEqual(res.returncode, 7, res.stdout + res.stderr)
         self.assertEqual(res.stdout.strip(), "ran %r" % (["--kit-home", str(self.kh), "setup"],))
         (self.kh / "kit.txt").write_bytes(b"..\\elsewhere\r\n")                     # never a folder outside kits
-        (self.kh / "Assistant.cmd").write_bytes(b"@echo off\r\n")
+        if WIN:
+            (self.kh / "Assistant.cmd").write_bytes(b"@echo off\r\n")
+            want = 'What to do: open a Command Prompt, type this line and press Enter: "%s"' % (self.kh / "Assistant.cmd")
+        else:                                       # 0.1.10: a Mac's stub names the Mac launcher, in a Mac's words
+            (self.kh / "Assistant.command").write_bytes(b"#!/bin/bash\n")
+            want = 'What to do: open Terminal, type this line and press Return: sh "%s"' % (
+                self.kh / "Assistant.command")
         res = self.run_stub()
         self.assertEqual(res.returncode, 1, res.stdout + res.stderr)
-        self.assertIn('What to do: open a Command Prompt, type this line and press Enter: "%s"'
-                      % (self.kh / "Assistant.cmd"), res.stdout)
+        self.assertIn(want, res.stdout)
 
     @_helpers.allow_seconds(120)     # two starts x 60 = 120 s
     def test_with_no_usable_kit_and_no_launcher_copy_it_names_no_missing_file(self):
         """Round 6 (guardian minor 5): with no usable kit in kit.txt, the stub names the kit home's Assistant.cmd only
-        when that copy is there. Otherwise it says start.py's own words (command_prompt_todo), as setup does."""
+        when that copy is there. Otherwise it says start.py's own words (command_prompt_todo), as setup does. 0.1.10:
+        on a Mac the same holds for Assistant.command."""
+        launcher = self.kh / ("Assistant.cmd" if WIN else "Assistant.command")
         (self.kh / "kit.txt").write_bytes(b"0.9.9\r\n")                             # names a kit that is not there
         for copy in (True, False):
             with self.subTest(copy=copy):
                 if copy:
-                    (self.kh / "Assistant.cmd").write_bytes(b"@echo off\r\n")
-                elif (self.kh / "Assistant.cmd").exists():
-                    (self.kh / "Assistant.cmd").unlink()
+                    launcher.write_bytes(b"@echo off\r\n")
+                elif launcher.exists():
+                    launcher.unlink()
                 res = self.run_stub()
                 self.assertEqual(res.returncode, 1, res.stdout + res.stderr)
                 self.assertIn("What to do: %s" % start.command_prompt_todo(str(self.kh)), res.stdout)
                 if not copy:
-                    self.assertNotIn(str(self.kh / "Assistant.cmd"), res.stdout)
-                    self.assertIn("in the folder that holds the Assistant.cmd you downloaded", res.stdout)
+                    self.assertNotIn(str(launcher), res.stdout)
+                    self.assertIn("the %s you downloaded" % launcher.name, res.stdout)
+
+    def test_the_stubs_words_are_start_pys_words_on_either_system(self):
+        """0.1.10: the stub cannot import start.py, so it repeats its words; on Windows and (faked) on a Mac, with and
+        without the launcher copy, they are the same text."""
+        import start_stub as stub   # scripts/ is on sys.path (tests/_helpers.py)
+        for mac in (False, True):
+            for name in ("Assistant.cmd", "Assistant.command"):
+                with self.subTest(mac=mac, copy=name):
+                    for p in (self.kh / "Assistant.cmd", self.kh / "Assistant.command"):
+                        if p.exists():
+                            p.unlink()
+                    (self.kh / name).write_bytes(b"x\n")
+                    with mock.patch.object(sys, "platform", "darwin" if mac else "win32"):
+                        self.assertEqual(stub.todo(str(self.kh)), start.command_prompt_todo(str(self.kh)))
+                        said = stub.todo(str(self.kh))
+                    self.assertEqual("Command Prompt" in said, not mac, said)
+                    self.assertEqual("Terminal" in said, mac, said)
 
 
 @unittest.skipUnless(WIN, "Windows launchers")
@@ -468,6 +819,33 @@ class Shortcuts(Base):
         self.assertEqual(cfg["start_line"], '"%s" -I "%s"' % (sys.executable, self.kh / "start.py"))
         self.assertEqual(cfg["kit_home"], str(self.kh))
         self.assertEqual(cfg["shortcut_fallback"], '"%s"' % (self.kh / "Assistant.cmd"))   # round 3
+
+    @_helpers.allow_seconds(1200)    # writes 3 x 60 + reads 8 x 120 = 1140 s
+    def test_a_renamed_assistant_keeps_one_kit_shortcut_in_each_folder(self):
+        """Carried fix: after the assistant is renamed ("setup" asks the name again), the kit's shortcut in each
+        folder takes the new name. No new one is made beside it (push 2: a duplicate already made under 0.1.8 stays;
+        nothing is removed, see test_setup.RenamedAssistantShortcuts)."""
+        seat = self.first_install()
+        rc, lines = self.signin("on", seat=seat)
+        self.assertEqual(rc, 0, lines)
+        mine = self.base / "Elsewhere" / "assistant.cmd"
+        make_lnk(self.desk / "Mine.lnk", mine, self.home)                   # hers: never touched
+        hers = (self.desk / "Mine.lnk").read_bytes()
+        os.environ["SEAT_ANSWERS"] = "Pat|Maple|Lee Park"
+        a = argparse.Namespace(claude="claude", kit_home=str(self.kh), seat_home=str(self.seats),
+                               desktop=str(self.desk), ask=True, no_plugin=True, no_tests=True,
+                               startup=str(self.start))
+        with redirect_stdout(io.StringIO()):
+            again, cfg = s.setup_seat(a)
+        self.assertEqual(again, seat)
+        self.assertEqual(cfg["seat_name"], "Maple")
+        desk = self.lnks(self.desk)
+        self.assertEqual(sorted(desk), ["Maple.lnk", "Mine.lnk"])
+        self.assertEqual(desk["Maple.lnk"], self.new_kind(seat))
+        self.assertEqual((self.desk / "Mine.lnk").read_bytes(), hers)
+        self.assertEqual(self.lnks(self.start), {"Maple.lnk": self.signin_kind(seat)})
+        self.assertEqual(cfg["shortcut"], str(self.desk / "Maple.lnk"))
+        self.assertEqual(seat_common.load_config(seat)["shortcut"], str(self.desk / "Maple.lnk"))
 
     def test_no_shortcut_without_a_real_python_exe_and_the_command_prompt_line_is_kept(self):
         self.kit_home()

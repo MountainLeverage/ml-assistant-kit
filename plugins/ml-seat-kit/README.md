@@ -96,8 +96,9 @@ An adopted folder is taken back with adopt's own undo (see above):
 ```
 
 Remove never writes into the kit folder. It runs the kit already there when that is the launcher's `KIT_NEED`
-(0.1.8 since 0.1.8) or newer; otherwise it downloads the newest kit to `%TEMP%` and runs it straight from the zip
-(`python -I -B <zip> remove ...`), never putting it in place, and deletes the download after. If it cannot get
+(0.1.9 since 0.1.9) or newer; otherwise it downloads the newest kit to `%TEMP%`, checks its hash (0.1.9), and
+runs it straight from the zip (`python -I -B <zip> remove ...`), never putting it in place, and deletes the
+download after. If it cannot get
 that kit and the kit on the PC is older, it stops with one line and prints the five steps to do by hand, exit
 code 1. That line says the kit on the PC is older than the version this launcher needs for remove (since 0.1.6;
 before, it said the older kit "has no remove", which was untrue of a 0.1.5 kit: 0.1.5 has remove, but a 0.1.6
@@ -124,6 +125,159 @@ Every self test run (this one, the first start and adopt) keeps unittest's full 
 the stop line names the tests that did not pass (the first three, then "and N more") and that file. Since 0.1.7 the
 file also has each test's seconds and, at its end, the ten slowest tests and the total by test file (see 0.1.7
 below).
+
+## What changed in 0.1.10 (a Mac, second part: the Mac launcher)
+
+`launcher/Assistant.command` is the Mac's launcher: a plain `sh` file that makes the same decisions as
+`Assistant.cmd`, step by step and line by line, with three differences. It installs nothing (no Claude Code, no
+Python: when either is missing it stops and says what to install); remove is refused first, with the line `seat_remove`
+prints on a Mac; and its words say "this Mac" where the `.cmd` says "this PC". Nothing here has been run on a real Mac:
+it was run on Windows under Git Bash's `sh` (bash 5 in POSIX mode, not the Mac's `/bin/sh`, which is bash 3.2) with
+stand-ins for python3, curl and claude. On Windows those runs are part of the release build only; a person's own
+self test on Windows skips them with the reason.
+
+- **The same download check as Windows.** The same address (`KIT_SOURCE`) and sha256 (`KIT_SHA256`) stamped by
+  `make_kit.py`, curl with `--proto =https --proto-redir =https`, the hash taken with Python's `hashlib` and compared
+  in any letter case, the zip run only when it matches (`python3 -I <zip> --kit-home <kit folder>`), the download
+  deleted either way. http is refused; with no hash it downloads nothing. The lines are the `.cmd`'s.
+- **What it finds.** Claude Code: `claude` on PATH, then `~/.local/bin`, `/opt/homebrew/bin`, `/usr/local/bin`,
+  then the old local install, `~/.claude/local`.
+  Python 3.9 or newer: the one saved in `python.txt`, then `python3` on PATH, then `/usr/local/bin/python3`, then
+  `/opt/homebrew/bin/python3`. The Mac's own `/usr/bin/python3` is used only when the Command Line Tools are there
+  (otherwise running it opens an install window).
+- **What it writes and deletes.** It makes the kit folder (`~/Library/Application Support/seat-kit`, or
+  `SEAT_KIT_HOME`), writes `python.txt` and its own copy `Assistant.command` there, and seat_setup.py makes the
+  assistant's folder (`~/Assistant`, or `SEAT_HOME`). It deletes only its own download (`dl-<number>.zip` and
+  `.txt`) and a half-made copy of itself, all inside the kit folder. No sudo, no eval, nothing piped into a shell.
+- **Started from Finder or from Terminal.** It finds its own folder from its own path, never from the folder it was
+  started in, and paths with spaces work. `SEAT_KIT_DRY_OPEN=1` prints the line it would run instead of opening
+  Claude Code.
+- **The kit zip** carries `Assistant.command` with LF line ends and marked runnable (Unix mode 0755); the one written
+  beside the zip for handing out is LF and stamped like the other two. A file downloaded on its own carries no
+  runnable mark, so the first-time steps below start it with `sh`.
+- **The one-loop guard on a Mac** reads the process list with `ps -ww` (Windows reads it with PowerShell, as before).
+  When the lines still come cut short it says UNKNOWN, never FREE.
+- **A download younger than an hour is left alone**, on both systems: a second start no longer clears what the first
+  one is still fetching. Older left-over downloads are cleared as before.
+- **Never offered on a Mac:** the skill and `loop.md` never offer the Slack bot or start at sign-in, and the line said
+  when a note stays in the chat no longer invites "set up my bot" there. Commands the kit prints say `python3`, and
+  settings paths use `/`.
+
+### On a Mac, the first time (NOT VERIFIED: no step here has been run on a real Mac)
+
+1. Claude Code for Terminal and Python 3.9 or newer must already be installed; the launcher installs neither. Python
+   is the macOS installer from python.org. For Claude Code (macOS 13 or newer), paste this line from Anthropic's setup
+   page, https://code.claude.com/docs/en/setup, into Terminal: `curl -fsSL https://claude.ai/install.sh | bash`. With
+   Homebrew it is `brew install --cask claude-code`, which does not update itself. If either program is missing, the
+   launcher stops at step 1 or 2 and says so.
+2. Download `Assistant.command` (the one handed out beside the zip, never the copy inside it).
+3. Open Terminal (Applications, Utilities, Terminal).
+4. Type `sh ` (sh and a space), drag `Assistant.command` from Downloads into the Terminal window, and press Return.
+   If macOS asks whether Terminal may use your Downloads folder, choose Allow.
+   Starting it with `sh` needs no runnable mark and no Gatekeeper answer. Double-clicking it in Finder needs both:
+   the file must be marked runnable (`chmod +x`) and macOS may block a downloaded file until it is allowed in System
+   Settings, Privacy and Security. Neither is verified.
+
+## What changed in 0.1.10 (a Mac, first part)
+
+0.1.10 starts the kit on a Mac. This part changes the Python only; the Mac launcher (`Assistant.command`) is the
+second part, above, and nothing here has been run on a real Mac yet. Windows behaves and reads as in 0.1.9.
+
+- **Claude Code on a Mac.** `start.py` looks for `claude` on PATH first, then in `~/.local/bin`, `/opt/homebrew/bin`
+  `/usr/local/bin` and `~/.claude/local`, in that order (a place counts only when the file may be run). These places
+  are general knowledge, NOT VERIFIED until the first run of the Mac launcher. curl is the one on PATH, else `/usr/bin/curl`.
+  The default folders are `~/Library/Application Support/seat-kit` and `~/Assistant`. A stop tells a Mac user to
+  open Terminal, never a Command Prompt.
+- **Real paths in adopt, check and undo.** Paths inside the folder are joined part by part on every system. Until
+  0.1.9 a Windows spelling was joined onto the real folder: on a Mac, check printed paths that do not exist, and
+  `adopt --undo` never found the Slack bot's token file to delete it. Now undo deletes the token and its `.new` by
+  their real paths, and nothing else.
+- **The self test report names the system**: `macOS:` and `TMPDIR:` on a Mac (`Windows:` and `TEMP:` on Windows).
+- **Not on a Mac in this version, each refused first with one plain line, before anything is read, asked, called or
+  written:** the assistant's own Slack bot ("set up my bot"), remove, and start at sign-in. First setup on a Mac
+  makes no desktop shortcut.
+- **Run the self test the same way on both systems.** Twenty-one tests failed on a Mac in 0.1.8's self test: the
+  causes are fixed (Claude Code lookup, the path joins) or, for four tests of the tests themselves, fixed or guarded
+  with the reason in the skip text. The Mac paths are shown on Windows by running the real functions with the
+  platform faked (`StartFlowOnAMac`, `StaleKitHomeOnAMac`, `MacPaths`, `OnAMac`, `RemoveOnAMac`, `BotOnAMac`).
+- **Two assistants, one per machine.** A person with a Mac and a Windows PC sets up one assistant on each, named
+  differently, not synced and not run at the same time.
+
+## What changed in 0.1.9
+
+There is no silent self-update: a new version arrives when you run a newer Assistant.cmd. Seats first set up with
+0.1.7 take one last update through the latest address, then stay on the version they got.
+
+A downloaded kit zip runs only when its sha256 matches the hash the launcher carries (`KIT_SHA256` in the `.cmd`,
+`$KitSha256` in the `.ps1`, stamped by `make_kit.py`; see "Cutting a kit zip"). A mismatch deletes the download and
+runs nothing; a launcher with no hash downloads nothing and the kit already on the laptop starts; a plain `http://`
+address is refused. A kit folder or kit file named instead of an https address is not hashed: that is the test and
+development path. The mismatch line reads: "The kit at the download address is not the one this launcher was made
+for (expected ..., found ...). It may be a newer kit, or it may have been changed. It was not used, and the
+download was removed. Ask whoever gave you the kit." A seat's starts from the shortcut use the address and hash of
+the launcher it last ran, so a new release put up at the same address would print that line at every start of
+every seat not yet given the new launcher; that is why each release gets its own address (see "Cutting a kit
+zip"). An ordinary start then goes on with the kit already on the laptop and says so on the next line.
+
+A seat first set up with 0.1.7 or 0.1.8 that reached 0.1.9 through the old address keeps a launcher copy with no hash,
+so every start from its shortcut is a start with no hash. That is routine, so step 3 says so neutrally: "Step 3 of 6:
+getting the assistant kit ... using the kit already on this laptop", then one note ("This launcher carries no kit
+hash, so it does not look for a newer kit; a newer Assistant.cmd from whoever set up your assistant does."), never
+"not done". Only when no usable kit is in place does step 3 say not done and stop, as before; self test, adopt and
+remove, which never use the kit already on the laptop, also still say not done.
+
+A renamed assistant (setup asks the name again) gets no new duplicate shortcut: the kit's shortcut takes the new
+name. A duplicate already made under 0.1.8 stays where it is; nothing is removed.
+
+A kit older than the one in use is never put in place by itself: the zip's placer keeps the kit in use and says so
+in one line ("The kit offered (0.1.9) is older than the one in use (0.1.10), so the kit in use was kept."), and the
+start goes on with it. Versions are compared as numbers, part by part. To go back to an older kit on purpose, run
+its zip by hand with `--allow-older`: `python -I <kit zip> --kit-home "%LOCALAPPDATA%\seat-kit" --allow-older`.
+`Assistant.ps1` also rewrites the launcher copy in the kit folder with its own hash after a run whose download
+matched it, so a copy left by an older launcher does not keep naming the older kit.
+
+### Four fixes from a tester's first install (a clean Claude Teams account, Windows, kit 0.1.8)
+
+The install was set up and working at the end. Four things did not match what the tester saw:
+
+- **Gmail asked for too much.** The assistant asked the tester to turn on every option of the Gmail connector; only
+  the one that allows creating labels was needed. The first-run steps (`skills/seat-start/SKILL.md`, items 1 and 2),
+  the checklist setup prints and HAND_TEST item 7 now ask for "the one Gmail connector option that allows creating
+  labels" and never for every option. The option's exact name on the screen is not known to the kit, so it is named
+  by what it does. The tester then found that this option also allows sending email ("It was either read folders or
+  send email"): there is no option for labels alone. The same texts now say so plainly, before the person turns it
+  on, and say what keeps the assistant from sending: the kit's settings in the assistant's folder (the send gate,
+  which refuses any connector tool named with send, reply or forward, and the deny rules for Gmail's
+  `send_message`, `send_draft`, `reply`, `reply_all` and `forward`, both there since the kit's first version), not
+  only its instructions. Those settings reach only sessions in that folder: in a chat at claude.ai, or any other
+  Claude window with Gmail connected, that option lets Claude send from the person's account. No rule was added; a
+  test checks that each Gmail send tool the kit names is refused and the label and read tools it names are not.
+- **Slack's Create New App screen changed.** `docs/SLACK_BOT.md` step 1 no longer names one choice ("From a
+  manifest"): any choice that ends at a box to paste a manifest, then the workspace, the YAML tab, paste, and stop at
+  "Request to Install" if it appears.
+- **The token paste.** At `slack_dm.py set-token`'s hidden prompt, right-click and Ctrl+V did not paste; only
+  Shift+Insert did. The prompt, its two refusals (no token, not a bot token), `SLACK_BOT.md` step 4, the skill and
+  HAND_TEST item 33 now say Shift+Insert, and of the other keys say only that right-click and Ctrl+V may not paste
+  there. How the token is read is unchanged (`getpass`, nothing echoed).
+- **`Assistant.cmd` ran only after "Run as administrator".** Nothing a first run does needs it: Claude Code, Python
+  (`--scope user`), the kit, the plugin (`--scope user`), the assistant's folder and the shortcuts are all for the
+  signed-in user only. The tester's answers: the first plain double-click showed nothing at all (no SmartScreen
+  box, no administrator message), and Run as administrator asked only Yes or No (no other account's password). The
+  cause is still not known. The launcher prints its first line ("Step 1 of 6") before anything that can stop it,
+  and each of its own stops waits for a key, so a double-click that shows nothing most likely never ran the file:
+  a block before its first line, such as a group policy that refuses scripts from Downloads for normal users and
+  allows administrators (Command Prompt then prints one line and closes at once). That fits all three answers and
+  is not proven. One window could still close with nothing said: after step 6, when Claude Code ended with an
+  error. Since this push it stops there with "Stopped at step 6: Claude Code ended with code N, so your assistant
+  is not open." and waits for a key. The codes of a normal close end quietly, as before: measured with Claude Code
+  2.1.348 on Windows 11, 0 for `/exit`, for Ctrl+C pressed twice and for Ctrl+D pressed twice, and 129 for closing
+  its window (kept in one list in step 6, `NORMAL_END`). Run as administrator is documented as a
+  fallback only, in HAND_TEST item 4 and here, in these words, and nowhere else (a test pins that it is the only
+  such text): If a plain double-click of Assistant.cmd shows nothing, the first time only: right-click it and
+  choose Run as administrator. If Windows then asks for another account's password, stop there and ask whoever
+  gave you the kit. When your assistant opens, close it, and from then on start it from its desktop shortcut as
+  usual. This is a fallback, never the normal way: an assistant started from that window runs with full rights on
+  this PC.
 
 ## What changed in 0.1.8
 
@@ -184,7 +338,9 @@ shortcut of the kit's points at a batch file. What the kit does, plainly:
   person does not need a new `Assistant.cmd` to get the new shortcut. Self test, adopt and remove from a 0.1.8
   launcher need kit 0.1.8 or newer.
 
-Smart App Control is unverified until a person with it switched on double-clicks the new shortcut (HAND_TEST).
+The new shortcut was checked in a tester's hand test on the PC where Smart App Control had blocked the 0.1.7 start,
+2026-12-09; the setting's state was not read that day (HAND_TEST item 28). The tester reported: "The desktop shortcut
+worked and the assistant is running now."
 
 ### The assistant's own Slack bot
 
@@ -202,8 +358,8 @@ follows `docs/SLACK_BOT.md` (six steps, about five minutes).
   The bot never reads Slack and never answers.
 - **The token lives in one file**, `.seat/slack_bot.json` in the seat folder. The person sets it at a hidden prompt,
   by pasting a line the assistant prints (`slack_dm.py setup-line`) into a Command Prompt window; a token on a
-  command line is refused. It is checked with Slack once (`auth.test`). Then the bot sends the owner ONE fixed
-  direct message, "Your assistant's bot is set up. Notes from your assistant arrive here.", and the window says
+  command line is refused. The paste key named everywhere is Shift+Insert (since 0.1.9, see "What changed in
+  0.1.9"). It is checked with Slack once (`auth.test`). Then the bot sends the owner ONE fixed direct message, "Your assistant's bot is set up. Notes from your assistant arrive here.", and the window says
   "Check Slack now" and asks the person to type yes only if it arrived. The file is saved only after that message went AND
   the person typed yes; no, an empty answer, or piped stdin with no answer line saves nothing ("NOT SAVED: ...").
   If the message fails for any reason nothing is saved, nothing is asked, and the window names Slack's error code
@@ -409,6 +565,7 @@ step 1's Claude Code path as Windows gave it to them (cmd has no simple way to e
 |---|---|
 | `launcher/Assistant.cmd` | The one file the person gets. Six steps, each one plain line: Claude Code, Python, the kit, the plugin, the seat folder, open. Running it again is how they start each day. Step 1 uses a Claude Code that is already there (the native `%USERPROFILE%\.local\bin\claude.exe`, then npm's `%APPDATA%\npm\claude.cmd`, then `where claude`) and downloads one only when none is found. |
 | `launcher/Assistant.ps1` | The same six steps and lines, for pasting into PowerShell when a downloaded `.cmd` is blocked. |
+| `launcher/Assistant.command` | The Mac's launcher (0.1.10): the same six steps and lines in plain `sh`, installing nothing; remove is refused. LF only (the kit's `.gitattributes` keeps it so). |
 | `scripts/seat_setup.py` | Steps 4 and 5: registers the kit folder as a local marketplace, installs or updates the plugin, makes or checks the seat folder, asks three optional questions on the first run, runs the self tests (once per kit version) and a dry loop check, makes one desktop shortcut (to `python.exe` with `<kit home>\start.py`, never a batch file), and the sign-in shortcut when asked (`signin on|off`). Also adopt mode (`adopt`, `adopt --check`, `adopt --undo`) for a folder the person already has. |
 | `scripts/seat_remove.py` | Remove mode (`remove`, `remove --check`, `--delete-my-notes`), run through `seat_setup.py remove`: takes back a first install, never an adopted folder. |
 | `scripts/start.py` | An ordinary start from the shortcut (0.1.8): the launcher's steps 1 to 6 when everything is installed, in Python. Finds Claude Code, checks for a newer kit, runs setup, opens the assistant. Never installs anything. |
@@ -481,11 +638,12 @@ Since 0.1.4 step 3 renames, overwrites and deletes nothing that may be in use, a
    A refused step is tried again three times over three seconds, each unpack into a fresh folder.
 3. Older version folders and the leftovers of 0.1.3 and older (`incoming`, `previous`, `kit.zip`) are removed
    afterward, best effort and silently; one that is in use stays until a later run, and that is never an error.
+   Only Windows holds a folder that is in use, so on a Mac a replaced kit stays for a day before it is removed.
 4. When it cannot finish, step 3 prints "not done" and then, each on a line of its own, what could not be done,
    what Windows (or curl) said, and the kit folder.
 
-Each launcher names the oldest kit it runs for self test, adopt and remove (`KIT_NEED` in the `.cmd`, `$KitNeed`
-in the `.ps1`: the kit's own version, 0.1.8 for all three since 0.1.8; `make_kit.py` refuses a zip where they
+Each launcher names the oldest kit it runs for self test, adopt and remove (`KIT_NEED` in the `.cmd` and the
+`.command`, `$KitNeed` in the `.ps1`: the kit's own version, 0.1.10 for all three since 0.1.10; `make_kit.py` refuses a zip where they
 differ). An ordinary start never checks it, so a 0.1.7 launcher runs kit 0.1.8 on its next start. Every mode prints
 `Kit in use: <version> (<folder>)`, read from the kit it is about to run, before running it. Self test and adopt
 run only a kit just put in place and at least that version; otherwise they stop with one line, naming the kit
@@ -494,15 +652,22 @@ offline must not stop the assistant) and says so; a `kit.txt` naming a folder th
 
 ## Cutting a kit zip
 
-1. Bump `version` in `.claude-plugin/plugin.json` and in this plugin's entry in the marketplace list, and the same version in `KIT_NEED` (launcher/Assistant.cmd) and `$KitNeed` (launcher/Assistant.ps1). Every zip
+1. Bump `version` in `.claude-plugin/plugin.json` and in this plugin's entry in the marketplace list, and the same version in `KIT_NEED` (launcher/Assistant.cmd and launcher/Assistant.command) and `$KitNeed` (launcher/Assistant.ps1). Every zip
    you hand out needs a new version, or an installed copy is not refreshed.
 2. `python -I -m unittest discover -s tests -t .` from this folder.
 3. `python -I tools/make_kit.py --out <folder>/seat-kit.zip --source <the https address it will be served from>`.
    It runs the whole test suite again first and writes nothing if any test fails.
-   `--source` fills `KIT_SOURCE` in the launcher copies inside the zip; the copies in this repo keep the
-   placeholder. The build refuses to write a zip that fails the privacy scan.
-4. Put the zip at that address, and send the person `Assistant.cmd` with the same address in its `KIT_SOURCE`
-   line (or the `Assistant.cmd` from inside the zip).
+   `--source` fills `KIT_SOURCE` in the launcher copies inside the zip (no hash: a zip cannot carry its own), and
+   writes `Assistant.cmd`, `Assistant.ps1` and `Assistant.command` beside the zip with the address and the zip's
+   sha256 (`KIT_SHA256`, `$KitSha256`); a Mac user gets the `Assistant.command`. The copies in this repo keep both placeholders. The build refuses to write a zip that fails the
+   privacy scan, and never writes into the repo's `launcher` folder.
+4. Put the zip at that address, unchanged, and send the person the `Assistant.cmd` written beside it (never the one
+   from inside the zip: that one carries no hash, so it downloads nothing). A zip changed after the build no longer
+   matches the hash, and no launcher runs it.
+5. Every release gets its own address (a new file name or folder for each version), and the old zip stays where it
+   is. Each seat's starts from the shortcut use the address and hash of the launcher it last ran, so a new zip put
+   up at the old address would make every seat not yet given the new launcher print the mismatch line at every
+   start. Each seat moves to the new release the next time its person runs the new `Assistant.cmd`.
 
 ## Testing on a PC that already has a real Claude config
 

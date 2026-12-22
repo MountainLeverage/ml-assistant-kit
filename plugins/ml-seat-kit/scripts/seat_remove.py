@@ -297,7 +297,7 @@ def recorded_adopted(kit_home):
 def own_launchers(folder):
     """Files named assistant.cmd or assistant.ps1 anywhere in the folder (a launcher of the person's own)."""
     return sorted(pathlib.Path(p) for p in _walk(folder)
-                  if os.path.basename(p).lower() in S.PROTECTED and os.path.isfile(p))
+                  if S.is_protected(os.path.basename(p)) and os.path.isfile(p))
 
 
 def is_kit_launcher(path):
@@ -338,15 +338,20 @@ SHORTCUT_PS = ("[Console]::OutputEncoding = [Text.Encoding]::UTF8; $sh = New-Obj
                "$l.Arguments + [char]9 + $l.WorkingDirectory) } } }")
 
 
+DESKTOP_UNKNOWN = "Windows did not say where your desktop is"
+
+
 def read_shortcuts(desktop, startup=None):
     """([(lnk, target, description, arguments, working folder)] for each .lnk directly on the desktop and, when
     given, in the Startup folder, None) or (None, why). One PowerShell start for both. Read only: a shortcut is
-    opened to read where it points, never saved."""
-    if desktop is None:
-        return None, "Windows did not say where your desktop is"
-    start_ok = startup is not None and pathlib.Path(startup).is_dir() and not S._same(startup, desktop)
-    if not pathlib.Path(desktop).is_dir() and not start_ok:
+    opened to read where it points, never saved. 0.1.9: with no desktop known, the Startup folder is still read."""
+    start_ok = startup is not None and pathlib.Path(startup).is_dir() and (
+        desktop is None or not S._same(startup, desktop))
+    if desktop is None and not start_ok:
+        return None, DESKTOP_UNKNOWN
+    if (desktop is None or not pathlib.Path(desktop).is_dir()) and not start_ok:
         return [], None
+    desktop = "" if desktop is None else desktop          # SHORTCUT_PS skips an empty path ("if ($d -and ...")
     try:
         r = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", SHORTCUT_PS],
                            capture_output=True, timeout=120, stdin=subprocess.DEVNULL,
@@ -566,6 +571,8 @@ def print_check(p, args):
             "looks (%s); remove would print the two lines to run later" % (args.claude or "nothing given"))
     if p.lnk_error:
         say("  2. The desktop shortcut: %s, so no shortcut would be touched" % p.lnk_error)
+    elif p.desktop is None:   # 0.1.9: the Startup folder was still read
+        say("  2. The desktop shortcut: %s, so no desktop shortcut would be touched" % DESKTOP_UNKNOWN)
     elif not p.lnk_take:
         say("  2. A desktop shortcut of the kit's: none on your desktop (%s)" % p.desktop)
     for lnk, target in p.lnk_take:
@@ -692,10 +699,13 @@ def step_shortcuts(p, done):
     if p.lnk_error:
         say("  2. The desktop shortcut: %s, so no shortcut was touched" % p.lnk_error)
         return
-    if not p.lnk_take:
+    if p.desktop is None:   # 0.1.9: the Startup folder was still read
+        say("  2. The desktop shortcut: %s, so no desktop shortcut was touched" % DESKTOP_UNKNOWN)
+    elif not p.lnk_take:
         say("  2. The desktop shortcut: not there")
     for lnk, _ in p.lnk_take:
-        if not lnk.name.lower().endswith(".lnk") or not (S._same(lnk.parent, p.desktop) or (
+        on_desk = p.desktop is not None and S._same(lnk.parent, p.desktop)
+        if not lnk.name.lower().endswith(".lnk") or not (on_desk or (
                 p.startup is not None and S._same(lnk.parent, p.startup))):
             raise Failed("  The kit was about to touch %s, which is not a shortcut on your desktop or in your Startup "
                          "folder, so it stopped."
@@ -857,8 +867,19 @@ def take_back(p, args):
     return 0
 
 
+MAC_REFUSED = "Stopped at step 4: remove is only on Windows in this version of the kit, so nothing was changed."
+MAC_TODO = ("to take the assistant off this Mac by hand, close it, then in Terminal run claude plugin uninstall "
+            "ml-seat-kit@seat-kit and claude plugin marketplace remove seat-kit, then keep a copy of your assistant's "
+            "folder if you want its notes, and move that folder and the kit's folder (Library/Application "
+            "Support/seat-kit in your home folder, unless SEAT_KIT_HOME names another) to the Trash.")
+
+
 def main(argv):
     seat_common.utf8_stdout()
+    if sys.platform != "win32":   # 0.1.10: not in the Mac kit; refused first, before the line is read or anything looked at
+        say(MAC_REFUSED)
+        say("What to do: " + MAC_TODO)
+        return 1
     ap = _Args(prog="seat_setup.py remove")
     ap.add_argument("folder", nargs="?")
     ap.add_argument("--check", action="store_true")

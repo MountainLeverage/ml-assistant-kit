@@ -19,6 +19,7 @@ import time
 import unittest
 import zipfile
 from contextlib import redirect_stdout
+from unittest import mock
 
 from tests import _helpers
 import kit_place as kp
@@ -189,9 +190,41 @@ class Placing(Base):
         self.held.hold("file", deep(old) / "scripts" / "send_gate.py")
         rc, out = self.place_zip(make_zip(self.tmp / "a.zip", "0.1.4"))
         self.assertEqual((rc, out.strip(), self.pointer()), (0, "done", "0.1.4"))
-        self.assertTrue((deep(old) / "scripts" / "send_gate.py").is_file())    # in use: left, and no error
+        if sys.platform == "win32":
+            self.assertTrue((deep(old) / "scripts" / "send_gate.py").is_file())    # in use: left, and no error
+            self.assertTrue(self.held.release())
+            self.assertEqual(kp.cleanup(self.kh), ["0.1.3"])                         # a later run removes it
+            return
+        # 0.1.10: a Mac (any system but Windows) would delete a folder that is in use, so the kit just replaced stays
+        self.assertTrue((deep(old) / "scripts" / "send_gate.py").is_file())
         self.assertTrue(self.held.release())
-        self.assertEqual(kp.cleanup(self.kh), ["0.1.3"])                         # a later run removes it
+        self.assertEqual(kp.cleanup(self.kh), [])
+        self.age(old, kp.KIT_KEPT_SECONDS + 60)
+        self.assertEqual(kp.cleanup(self.kh), ["0.1.3"])                             # a run a day later removes it
+
+    def age(self, folder, seconds):
+        then = time.time() - seconds
+        os.utime(str(folder), (then, then))
+
+    def test_on_a_mac_a_replaced_kit_stays_for_a_day(self):
+        """A setup waiting for an answer, or a self test, runs from kits/<version>; a Mac would delete it under them."""
+        old, older = self.kh / "kits" / "0.1.10", self.kh / "kits" / "0.1.9"
+        for folder, version in ((old, "0.1.10"), (older, "0.1.9")):
+            make_tree(folder, version)
+            (folder / kp.READY).write_text("x\n", encoding="ascii")
+            self.age(folder, 40 * 24 * 3600)                                         # unpacked weeks ago
+        (self.kh / "kit.txt").write_bytes(b"0.1.10\r\n")
+        new = make_zip(self.tmp / "a.zip", "0.1.11")
+        with mock.patch.object(kp.sys, "platform", "darwin"):
+            for _ in range(2):                                                       # and a second start of the new kit
+                with redirect_stdout(io.StringIO()):                                 # in this process: the patch holds
+                    rc = kp.main(["--kit-home", str(self.kh), "--zip", str(new)])
+                self.assertEqual((rc, self.pointer()), (0, "0.1.11"))
+                self.assertTrue((old / kp.READY).is_file())
+                self.assertFalse(older.exists())                                     # replaced long before: goes now
+            self.age(old, kp.KIT_KEPT_SECONDS + 60)
+            self.assertEqual(kp.cleanup(self.kh), ["0.1.10"])
+        self.assertTrue((self.kh / "kits" / "0.1.11").is_dir())
 
     def test_held_open_old_current_is_never_touched(self):
         cur = make_tree(self.kh / "current", "0.1.2", placer=False)
@@ -231,7 +264,7 @@ class Placing(Base):
         self.assertEqual(rc, 3)
         self.assertEqual(lines[0], "not done")
         self.assertTrue(lines[1].startswith("   The folder ") and lines[1].endswith(" could not be made."), lines)
-        self.assertTrue(lines[2].startswith("   Windows said: "), lines)
+        self.assertTrue(lines[2].startswith("   %s said: " % kp.system_name()), lines)   # "Windows" as before
         self.assertEqual(self.pointer(), "0.1.3")
 
     def test_a_refused_unpack_is_tried_again_in_a_fresh_folder(self):
@@ -269,8 +302,23 @@ class Placing(Base):
             (self.kh / "kits" / v / kp.READY).write_text("x\n", encoding="ascii")
         (self.kh / "kit.txt").write_bytes(b"0.1.4\r\n")
         (self.kh / "market.txt").write_text(str(self.kh / "kits" / "0.1.3") + "\n", encoding="utf-8")
+        for v in ("0.1.2", "0.1.3", "0.1.4"):
+            self.age(self.kh / "kits" / v, kp.KIT_KEPT_SECONDS + 60)     # a Mac keeps what was replaced today
         self.assertEqual(kp.cleanup(self.kh), ["0.1.2"])
         self.assertEqual(sorted(p.name for p in (self.kh / "kits").iterdir()), ["0.1.3", "0.1.4"])
+
+    def test_cleanup_leaves_a_download_younger_than_an_hour(self):
+        """0.1.10: a second start must not take away what the first one is still downloading (a Mac lets it)."""
+        make_tree(self.kh / "kits" / "0.1.4", "0.1.4")
+        (self.kh / "kit.txt").write_bytes(b"0.1.4\r\n")
+        now = time.time()
+        for name, age in (("dl-1.zip", 60), ("dl-1.txt", 60), ("dl-2.zip", 3500), ("dl-3.zip", 3700),
+                          ("dl-3.txt", 3700), ("dl-4.zip", 90000), ("kit.txt.new-5", 60)):
+            (self.kh / name).write_bytes(b"x")
+            os.utime(str(self.kh / name), (now - age, now - age))
+        kp.cleanup(self.kh)
+        self.assertEqual(sorted(p.name for p in self.kh.iterdir() if p.is_file()),
+                         ["dl-1.txt", "dl-1.zip", "dl-2.zip", "kit.txt"])
 
     def test_cleanup_removes_nothing_without_a_good_pointer(self):
         make_tree(self.kh / "kits" / "0.1.3", "0.1.3")
@@ -290,6 +338,82 @@ class Placing(Base):
         with self.assertRaises(kp.NotPlaced) as c:
             kp.read_pointer(self.kh)
         self.assertIn("is not there", c.exception.what)
+
+
+def newer_than(version):
+    """A version one step newer than the given one, in its last dotted part: 0.1.9 -> 0.1.10 (older as a string)."""
+    parts = version.split(".")
+    return ".".join(parts[:-1] + [str(int(parts[-1]) + 1)])
+
+
+class NeverOlder(Base):
+    """0.1.9 fix round 1: a kit OLDER than the one in use is never put in place by itself (a stale launcher copy in
+    the kit home would otherwise bring an older kit back at every start). Versions are compared as numbers, part by
+    part. A hand rollback says --allow-older."""
+    KEPT = "   The kit offered (%s) is older than the one in use (%s), so the kit in use was kept."
+
+    def place_with(self, zpath, *extra):
+        r = subprocess.run([sys.executable, "-I", str(zpath), "--kit-home", str(self.kh)] + list(extra),
+                           capture_output=True, text=True, timeout=120, cwd=str(self.tmp), stdin=subprocess.DEVNULL)
+        return r.returncode, r.stdout + r.stderr
+
+    def test_an_older_kit_is_refused_and_the_newer_one_kept(self):
+        rc, _ = self.place_zip(make_zip(self.tmp / "new.zip", "0.1.10"))
+        self.assertEqual((rc, self.pointer()), (0, "0.1.10"))
+        rc, out = self.place_zip(make_zip(self.tmp / "old.zip", "0.1.9"))
+        self.assertEqual(rc, kp.REFUSED_OLDER, out)
+        self.assertEqual(out.splitlines(), ["not done", self.KEPT % ("0.1.9", "0.1.10")])
+        self.assertEqual(self.pointer(), "0.1.10")
+        self.assertEqual(sorted(p.name for p in (self.kh / "kits").iterdir()), ["0.1.10"])   # nothing unpacked
+
+    def test_allow_older_puts_an_older_kit_in_place(self):
+        self.place_zip(make_zip(self.tmp / "new.zip", "0.1.10"))
+        rc, out = self.place_with(make_zip(self.tmp / "old.zip", "0.1.9"), "--allow-older")
+        self.assertEqual((rc, out.strip(), self.pointer()), (0, "done", "0.1.9"))
+
+    def test_the_same_version_is_already_here(self):
+        z = make_zip(self.tmp / "a.zip", "0.1.10")
+        self.place_zip(z)
+        rc, out = self.place_zip(z)
+        self.assertEqual((rc, out.strip(), self.pointer()), (0, "done (this version was already here)", "0.1.10"))
+
+    def test_a_newer_kit_by_number_is_placed(self):
+        """0.1.10 is newer than 0.1.9, though "0.1.10" < "0.1.9" as strings."""
+        self.place_zip(make_zip(self.tmp / "old.zip", "0.1.9"))
+        rc, out = self.place_zip(make_zip(self.tmp / "new.zip", "0.1.10"))
+        self.assertEqual((rc, out.strip(), self.pointer()), (0, "done", "0.1.10"))
+
+    @_helpers.allow_seconds(600)     # 4 placings x 120 s
+    def test_a_damaged_kit_in_use_is_placed_over_never_a_refusal(self):
+        """Fix round 2 (Guardian minor 3): whatever is wrong with kit.txt or the kit's plugin.json, the new kit goes
+        in place as it did before 0.1.9. The nested file makes the JSON reader itself give up (RecursionError)."""
+        self.place_zip(make_zip(self.tmp / "a.zip", "0.1.10"))
+        (deep(self.kh / "kits" / "0.1.10") / ".claude-plugin" / "plugin.json").write_text("[" * 200000,
+                                                                                         encoding="utf-8")
+        rc, out = self.place_zip(make_zip(self.tmp / "b.zip", "0.1.11"))
+        self.assertEqual((rc, out.strip(), self.pointer()), (0, "done", "0.1.11"), out)
+        for n, junk in enumerate((b"\xff\xfe\x00garbled", b"\x00" * 50)):
+            (self.kh / "kit.txt").write_bytes(junk)
+            rc, out = self.place_zip(make_zip(self.tmp / ("c%d.zip" % n), "0.1.%d" % (12 + n)))
+            self.assertEqual((rc, out.strip(), self.pointer()), (0, "done", "0.1.%d" % (12 + n)), out)
+
+    @_helpers.allow_seconds(360)     # 3 placings x 120 s
+    def test_an_unreadable_version_on_either_side_places_as_before(self):
+        self.place_zip(make_zip(self.tmp / "dev.zip", "dev-build"))
+        rc, out = self.place_zip(make_zip(self.tmp / "a.zip", "0.1.3"))
+        self.assertEqual((rc, out.strip(), self.pointer()), (0, "done", "0.1.3"))
+        rc, out = self.place_zip(make_zip(self.tmp / "rc.zip", "0.1.2-rc1"))
+        self.assertEqual((rc, out.strip(), self.pointer()), (0, "done", "0.1.2-rc1"))
+
+    def test_versions_compare_as_numbers_part_by_part(self):
+        self.assertIs(kp.older("0.1.9", "0.1.10"), True)
+        self.assertIs(kp.older("0.1.10", "0.1.9"), False)
+        self.assertIs(kp.older("0.1.9", "0.1.9"), False)
+        self.assertIs(kp.older("0.1.9", "0.1.9.0"), False)        # the same version
+        self.assertIs(kp.older("0.9.9", "1.0"), True)
+        self.assertIs(kp.older("0.1.9-rc1", "0.1.10"), None)      # unreadable: not compared
+        self.assertIs(kp.older("0.1.9", None), None)
+        self.assertEqual(newer_than("0.1.9"), "0.1.10")
 
 
 class GateAddress(Base):
@@ -449,14 +573,14 @@ class Launchers(unittest.TestCase):
                                           os.path.join(ROOT, r"System32\WindowsPowerShell\v1.0")]))
         return keep
 
-    def launch(self, kind, *args, source=None):
+    def launch(self, kind, *args, source=None, launcher=LAUNCHER):
         (self.kh / "python.txt").write_text(sys.executable + "\n", encoding="ascii")
         if kind == "cmd":
-            argv = '"%s" /d /s /c ""%s" %s"' % (os.path.join(ROOT, "System32", "cmd.exe"), LAUNCHER / "Assistant.cmd",
+            argv = '"%s" /d /s /c ""%s" %s"' % (os.path.join(ROOT, "System32", "cmd.exe"), launcher / "Assistant.cmd",
                                                 " ".join('"%s"' % a for a in args))
         else:
             argv = [os.path.join(ROOT, r"System32\WindowsPowerShell\v1.0\powershell.exe"), "-NoProfile",
-                    "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", str(LAUNCHER / "Assistant.ps1")] + list(args)
+                    "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", str(launcher / "Assistant.ps1")] + list(args)
         r = subprocess.run(argv, capture_output=True, text=True, errors="replace", timeout=180,
                            env=self.env(source), stdin=subprocess.DEVNULL, cwd=str(self.base))
         lines = [ln.rstrip() for ln in r.stdout.splitlines() if ln.strip() and not ln.startswith("Press any key")]
@@ -545,14 +669,20 @@ class Launchers(unittest.TestCase):
     @_helpers.allow_seconds(360)     # 2 launchers x 180 = 360 s
     def test_a_failed_https_download_says_what_curl_said(self):
         """An https address, as the real launcher has, refused on this PC itself (port 9 on 127.0.0.1: nothing
-        leaves the PC). curl's own words come on a line of their own; nothing older is run."""
+        leaves the PC). curl's own words come on a line of their own; nothing older is run. 0.1.9: the launchers are
+        stamped with a kit hash, as handed out, since a launcher with none downloads nothing (tests/test_kit_pin.py)."""
+        address = "https://127.0.0.1:9/seat-kit.zip"
+        pinned = self.base / "pinned"
+        pinned.mkdir()
+        for name in ("Assistant.cmd", "Assistant.ps1"):
+            (pinned / name).write_bytes(make_kit.stamp_release((LAUNCHER / name).read_bytes(), address, "0" * 64))
         out = {}
         for kind in ("cmd", "ps1"):
             if self.kh.exists():
                 shutil.rmtree(str(self.kh))
             self.kh.mkdir(parents=True)
             self.old_current()
-            rc, lines, raw = self.launch(kind, "selftest", source="https://127.0.0.1:9/seat-kit.zip")
+            rc, lines, raw = self.launch(kind, "selftest", source=address, launcher=pinned)
             out[kind] = [ln for ln in lines if not ln.startswith("   curl: ")]   # its timing differs run to run
             self.assertNotEqual(rc, 0, raw)
             self.assertEqual(self.stub_runs(), [], raw)
@@ -582,7 +712,7 @@ class Launchers(unittest.TestCase):
             rc, lines, raw, ran = out[kind]
             self.assertEqual((rc != 0, ran), (True, []), raw)
             self.assertIn("Step 3 of 6: getting the assistant kit ... not done", lines)
-            self.assertTrue(any(ln.startswith("   Windows said: ") for ln in lines), lines)
+            self.assertTrue(any(ln.startswith("   %s said: " % kp.system_name()) for ln in lines), lines)
             self.assertIn("Stopped at step 3: could not get kit %s, and the kit already on this PC (0.1.3) is never "
                           "used for selftest, so nothing was run." % NEED, lines)
 

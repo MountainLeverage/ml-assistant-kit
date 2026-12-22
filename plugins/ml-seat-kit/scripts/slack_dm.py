@@ -69,9 +69,12 @@ REFUSED_CODES = {"invalid_auth", "token_revoked", "account_inactive", "not_authe
 SENT, REFUSED_ARG, NO_BOT, BAD_TOKEN, UNREACHABLE, SLACK_SAID = 0, 2, 3, 4, 5, 6
 FALLBACK = " Tell the person in this chat instead, as before."
 WELCOME = "Your assistant's bot is set up. Notes from your assistant arrive here."    # fixed: set-token's one DM
-# Right-click is the only paste instruction: on the classic console a hidden prompt can take the paste keys as a
-# control character, and the token then reads as "not a bot token".
-PROMPT = "Paste your bot token (right-click to paste; it stays hidden), then press Enter: "
+# Shift+Insert is the paste instruction: on the classic console a hidden prompt can take the Control-key paste as a
+# control character, and the token then reads as "not a bot token". 0.1.9: in a tester's first install right-click
+# and Ctrl+V did not paste at this prompt; only Shift+Insert did. How the token is read is unchanged.
+PASTE = "paste it with Shift+Insert (right-click and Ctrl+V may not paste here)"
+PROMPT = ("Paste your bot token with Shift+Insert (right-click and Ctrl+V may not paste here). It stays hidden. "
+          "Then press Enter: ")
 ASK = ("The bot just sent you a message in Slack. Check Slack now. If it arrived, type yes and press Enter. If it "
        "did not, just press Enter: ")
 SET_UP_LINE = "BOT SET UP: your assistant's notes will come to you in Slack. You can close this window."
@@ -81,6 +84,9 @@ FALLBACK_LINE_NEW = ("(This is only in this window, not in Slack. To get notes l
                      "say \"set up my bot\" and I show you the steps.)")
 FALLBACK_LINE_BROKEN = ("(This is only in this window: your assistant's own Slack bot did not work this time. If this "
                         "keeps happening, say \"set up my bot\" to set it up again.)")
+# 0.1.10: on a Mac the bot is refused (MAC_REFUSED), so the line never offers it; said once per seat, as the line above.
+FALLBACK_LINE_MAC = ("(This is only in this window, not in Slack. Notes as a Slack message are only on Windows in this "
+                     "version of the kit.)")
 
 
 class Refused(Exception):
@@ -286,7 +292,20 @@ def scrub(text, token):
 
 # ---------------------------------------------------------------- commands
 
+MAC_REFUSED = ("REFUSED: the assistant's own Slack bot is only on Windows in this version of the kit (its key is kept "
+               "with a Windows lock). Nothing was asked for or saved; notes stay in the chat.")
+
+
+def windows_only():
+    """0.1.10: "set up my bot" off Windows is refused FIRST, before its rules are checked, the token is asked for or
+    read, Slack is called, or anything is written. Until 0.1.9 a Mac was asked for the token and Slack was called
+    before the Windows lock failed."""
+    if sys.platform != "win32":
+        raise Refused(REFUSED_ARG, MAC_REFUSED)
+
+
 def set_token(seat, owner, stdin=None, api=API, timeout=TIMEOUT_S):
+    windows_only()
     if not OWNER_RE.match(owner or ""):
         raise Refused(REFUSED_ARG, "REFUSED: --owner must be a Slack user id (it starts with U or W, like U0123ABCD); "
                                    "ask your assistant for the line again.")
@@ -301,13 +320,14 @@ def set_token(seat, owner, stdin=None, api=API, timeout=TIMEOUT_S):
         token = ""
     token = (token or "").strip()
     if not token:
-        raise Refused(REFUSED_ARG, "REFUSED: no token was given. Nothing was saved.")
+        raise Refused(REFUSED_ARG, "REFUSED: no token was given. Nothing was saved. Run the line again and, at the "
+                                   "prompt, %s." % PASTE)
     if not TOKEN_RE.match(token):
         what = ("that is a user token, not the bot's" if token.lower().startswith("xoxp-")
                 else "that is not a bot token")
         raise Refused(REFUSED_ARG, "REFUSED: %s. Copy the Bot User OAuth Token (it starts with xoxb-) from OAuth & "
-                                   "Permissions, run the line again, and right-click to paste it at the prompt. "
-                                   "Nothing was saved." % what)
+                                   "Permissions, run the line again, and at the prompt %s. Nothing was saved."
+                                   % (what, PASTE))
     try:
         data = call(api, "auth.test", token, {}, timeout=timeout)
         if data.get("ok") is not True:
@@ -407,7 +427,9 @@ def fallback_line(seat, today=None):
             st = {}
     except (OSError, ValueError):
         st = {}
-    if (pathlib.Path(seat) / TOKEN_FILE).exists():
+    if sys.platform != "win32":   # 0.1.10: never offer on a Mac what the kit refuses there; once per seat
+        key, line, said = "no_bot_said", FALLBACK_LINE_MAC, bool(st.get("no_bot_said"))
+    elif (pathlib.Path(seat) / TOKEN_FILE).exists():
         key, line, said = "fallback_said", FALLBACK_LINE_BROKEN, st.get("fallback_said") == today
     else:
         key, line, said = "no_bot_said", FALLBACK_LINE_NEW, bool(st.get("no_bot_said"))
@@ -442,6 +464,7 @@ def needs_rules(seat):
 
 
 def setup_line(seat, owner):
+    windows_only()
     if not OWNER_RE.match(owner or ""):
         raise Refused(REFUSED_ARG, "REFUSED: --owner must be a Slack user id (it starts with U or W).")
     needs_rules(seat)

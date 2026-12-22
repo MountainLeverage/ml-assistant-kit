@@ -133,9 +133,13 @@ FIRST_PROMPT = "Start my assistant: run the seat-start skill."
 # "block": if that Python is gone, the tool call is blocked, not let through. Only seat sessions carry this hook.
 GATE_MATCHER = ("mcp__.*([Ss]end|SEND|[Rr]eply|REPLY|[Ff]orward|FORWARD|[Rr]espond|RESPOND|[Rr]svp|RSVP|[Ee]vent|EVENT"
                 "|[Ii]nvit|INVIT|[Mm]eeting|MEETING|[Aa]ppointment|APPOINTMENT|"
-                + "|".join(send_gate.SLACK_WRITES) + ").*")   # since 0.1.8 round 1: each Slack connector write tool
+                + "|".join(send_gate.SLACK_WRITES) + "|[Ss][Ll][Aa][Cc][Kk]__[Ss][Ll][Aa][Cc][Kk]_).*")
+# since 0.1.8 round 1: each Slack connector write tool; since 0.1.9 every tool named slack_... of a server whose name
+# ends in slack, in any casing as send_gate.decide reads it (Claude Code's matcher has no ignore-case flag), so one the
+# gate does not know is refused there (send_gate.SLACK_READS pass)
+SETTINGS_SHOWN = os.path.join(".claude", "settings.json")   # 0.1.10: this system's separator (unchanged on Windows)
 RULES_ADDED = ("   %d new safety rules from this kit version were added to your assistant's settings "
-               "(.claude\\settings.json); your own rules were not changed.")
+               "(" + SETTINGS_SHOWN + "); your own rules were not changed.")
 SHORTCUT_FALLBACK_IF = "   If this shortcut ever stops working (for example, Python was moved or removed), "
 SHORTCUT_FALLBACK_SAID = SHORTCUT_FALLBACK_IF + "open a Command Prompt, type this line and press Enter:"
 SIGNIN_GONE = ("   The sign-in shortcut %s was deleted, so your assistant no longer starts when you sign in to Windows. "
@@ -147,6 +151,17 @@ SIGNIN_GONE = ("   The sign-in shortcut %s was deleted, so your assistant no lon
 # for a long user name with a dot), in its long form, in another case, with a trailing slash, or through a junction.
 # The kit PRINTS the long form (what the person sees in Explorer) and never compares two spellings as strings: it
 # asks the file system (samefile) or compares canon() forms.
+
+def windows():
+    """0.1.10: True on Windows. Read at each call, so every platform guard follows the system this runs on."""
+    return sys.platform == "win32"
+
+
+def own_words(text):
+    """start.py's own_words: the launcher and the PC named as on this system. Unchanged on Windows."""
+    import start
+    return start.own_words(text)
+
 
 def long_path(p):
     """The long spelling of an existing path (each 8.3 short part expanded, as Explorer names it; junctions are NOT
@@ -467,8 +482,9 @@ def write_settings(seat, gate, added_out=None):
         if not isinstance(deny, list) or not isinstance(pre, list):
             raise TypeError
     except (ValueError, TypeError, AttributeError):
-        raise Stop(5, "the settings file in your assistant's folder (.claude\\settings.json) is not in a shape the kit "
-                      "can read, so the send gate could not be put in place", "send this line to whoever set up your assistant")
+        raise Stop(5, "the settings file in your assistant's folder (%s) is not in a shape the kit "
+                      "can read, so the send gate could not be put in place" % SETTINGS_SHOWN,
+                   "send this line to whoever set up your assistant")
     added = [d for d in DENY if d not in deny]
     hooks = [e for e in pre if not _is_gate(e)] + [gate]
     if not added and hooks == pre and path.exists():
@@ -527,6 +543,12 @@ START_FILE = "start.py"
 NO_UPDATE = "--no-update"
 SHORTCUT_DESCRIPTION = "Start your assistant"
 STARTUP_REG = r"Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders"
+# 0.1.10, a Mac: no shortcut and no start at sign-in in this version (a login item is a later job); the launcher there
+# is Assistant.command (start.MAC_LAUNCHER).
+MAC_LAUNCHER = "Assistant.command"
+MAC_NO_SHORTCUT = "not made (a Mac has no desktop shortcut from the kit in this version)"
+MAC_SIGNIN_REFUSED = ("Not done: starting your assistant when you sign in is only on Windows in this version of the "
+                      "kit, so nothing was changed.")
 
 
 def ensure_start_file(kit_home, kit=None):
@@ -578,6 +600,9 @@ def start_line(kit_home, python):
     there either; the caller then says start.py's words (start.command_prompt_todo), never a line naming a missing file."""
     if python:
         return '"%s" -I "%s"' % (python, pathlib.Path(kit_home) / START_FILE)
+    if not windows():   # 0.1.10: a Mac's launcher copy, typed in Terminal (None until the Mac launcher leaves one)
+        launcher = pathlib.Path(kit_home) / MAC_LAUNCHER
+        return 'sh "%s"' % launcher if launcher.is_file() else None
     launcher = pathlib.Path(kit_home) / "Assistant.cmd"
     return '"%s"' % launcher if launcher.is_file() else None
 
@@ -700,7 +725,7 @@ def make_shortcut(folder, seat_name, kit_home, workdir, python, where="desktop")
             return None, "could not be checked (%s)" % err, lnk
         if err:
             return False, "not made (%s)" % err, None
-    foreign, mine, updated = None, False, []
+    foreign, mine, updated, renamed = None, False, [], []
     for l, target, _, a, wd in found:
         kind = kit_shortcut_kind(target, a, kit_home)
         here = l.name.lower() == lnk.name.lower()
@@ -710,6 +735,8 @@ def make_shortcut(folder, seat_name, kit_home, workdir, python, where="desktop")
                     lnk, target or "nothing")
             continue
         mine = mine or here
+        if not here and wd and _same(wd, workdir):   # 0.1.9: this seat's own, under the assistant's old name
+            renamed.append(l)
         same = kind == "new" and _same(target, python) and wd and _same(wd, workdir)
         if same and (NO_UPDATE in _words(a)) == (where == "Startup"):
             continue
@@ -721,6 +748,14 @@ def make_shortcut(folder, seat_name, kit_home, workdir, python, where="desktop")
         return False, "; ".join([foreign] + updated), None
     if mine:
         return True, "; ".join(updated) or "already there", lnk
+    if renamed:   # 0.1.9: the assistant was renamed. Its shortcut takes the new name: no NEW duplicate is made. A
+                  # duplicate made under 0.1.8 (both names there) stays: nothing is removed (push 2, Guardian minor 2)
+        try:
+            os.rename(str(renamed[0]), str(lnk))
+        except OSError as e:
+            kept = "%s kept (it could not be renamed: %s)" % (renamed[0], type(e).__name__)
+            return True, "; ".join(updated + [kept]), renamed[0]
+        return True, "; ".join(updated + ["%s renamed to %s" % (renamed[0], lnk.name)]), lnk
     why = _write_lnk(lnk, python, args, workdir)
     if why:
         return False, "; ".join(["not made (%s)" % why] + updated), None
@@ -911,6 +946,31 @@ def windows_version():
         return " ".join(p for p in parts if p) + (" (%s)" % edition if edition else "")
     except Exception:  # noqa: BLE001
         return "unknown"
+
+
+def os_label():
+    """0.1.10 (item 13): the system the self test ran on, for the report's label (it said "Windows:" on a Mac)."""
+    if windows():
+        return "Windows"
+    return "macOS" if sys.platform == "darwin" else (platform.system() or "System")
+
+
+def os_version():
+    """The report's system line: Windows' as before; on a Mac its version and chip, then what the kernel says."""
+    if windows():
+        return windows_version()
+    try:
+        mac, machine = platform.mac_ver()[0], platform.machine()
+        kernel = " ".join(p for p in (platform.system(), platform.release()) if p)
+        head = " ".join(p for p in ("macOS" if sys.platform == "darwin" else "", mac) if p)
+        return "%s (%s)" % (head, "; ".join(p for p in (machine, kernel) if p)) if head else (kernel or "unknown")
+    except Exception:  # noqa: BLE001
+        return "unknown"
+
+
+def temp_line():
+    """The report's temp folder line: TEMP on Windows (as before); TMPDIR, what a Mac sets, elsewhere."""
+    return "TEMP: %s" % os.environ.get("TEMP", "") if windows() else "TMPDIR: %s" % os.environ.get("TMPDIR", "")
 
 
 # The self tests run through the kit's own runner (scripts/selftest_runner.py, 0.1.7), read as they come, so the
@@ -1136,7 +1196,7 @@ class SuiteWatch:
         if self.noted or now - self.t0 < self.slow_note:
             return None
         self.noted = True
-        return SLOW_NOTE
+        return own_words(SLOW_NOTE)
 
     def failed_before(self):
         """Short names of the tests whose DONE line said FAIL or ERROR, in order."""
@@ -1337,8 +1397,8 @@ def run_suite(kit_home=None, kit=None, total=TOTAL_SECONDS, per_test=PER_TEST_SE
         head = ["Seat kit self tests, %s" % datetime.datetime.now().isoformat(timespec="seconds"),
                 "Kit version: %s" % kit_version(kit),
                 "Python: %s (%s)" % (platform.python_version(), sys.executable),
-                "Windows: %s" % windows_version(),
-                "TEMP: %s" % os.environ.get("TEMP", ""),
+                "%s: %s" % (os_label(), os_version()),
+                temp_line(),
                 "Command: %s" % subprocess.list2cmdline(cmd),
                 "Limits: %d s per test (a test may ask for more), %d s to find the tests, %d s in all (a backstop)"
                 % (per_test, before_first, total),
@@ -1404,7 +1464,11 @@ CHECKLIST = """
      1. Sign in to Claude when the window asks (your own account).
      2. Say yes to trusting your assistant's folder.
      3. Connect Gmail, Google Calendar and Google Drive when your assistant shows you where.
-     4. Say yes or no when your assistant asks to create its five mail labels.
+     4. Say yes or no when your assistant asks to create its five mail labels. If Gmail does not let it, turn on
+        only the one Gmail connector option that allows creating labels; your assistant needs no other. That
+        option also allows sending email (there is none for labels alone). Your assistant still cannot send: the
+        kit's settings in its folder refuse Gmail's send tools. Those settings do not reach a chat at claude.ai or
+        any other Claude window with Gmail connected, where Claude could send email from your account.
      5. Pick a folder for the daily backup (a Google Drive folder is best).
      6. Answer each permission question Claude shows you. Never allow sending.
 """
@@ -1455,9 +1519,11 @@ def setup_seat(args):
                    "send this line to whoever set up your assistant")
     kh = pathlib.Path(long_path(args.kit_home))
     ensure_start_file(kh)
-    py, why_py = usable_python(kh)
     lnk, checked = None, True
-    if py is None:   # a shortcut already there (the kit's old one too) is left: removing it would leave nothing
+    py, why_py = usable_python(kh) if windows() else (None, None)
+    if not windows():   # 0.1.10 (item 7): no shortcut on a Mac, nothing asked of Windows; how to open is said below
+        lnk_msg = MAC_NO_SHORTCUT
+    elif py is None:   # a shortcut already there (the kit's old one too) is left: removing it would leave nothing
         lnk_msg = ("not made (%s); any shortcut already on your desktop was left as it is, so if it does not open "
                    "your assistant, use the line below" % why_py)
     else:
@@ -1468,7 +1534,7 @@ def setup_seat(args):
                                                                encoding="ascii", errors="replace")
     notes.append("desktop shortcut %s" % lnk_msg)
     signin_gone = None
-    if cfg.get("start_at_signin"):
+    if cfg.get("start_at_signin") and windows():   # 0.1.10 (item 8): a Mac has no Startup folder of the kit's
         sfolder = startup_folder(getattr(args, "startup", None))
         if signin_shortcut_gone(sfolder, cfg["seat_name"], kh):   # round 4: deleted by hand, so not made again
             cfg["start_at_signin"] = False
@@ -1494,7 +1560,9 @@ def setup_seat(args):
     if lnk is None and not cfg["start_line"]:   # round 5: no line names a missing launcher copy
         say("   To open your assistant next time, " + no_line_words(kh))
     elif lnk is None:
-        say("   To open your assistant next time, open a Command Prompt, type this line and press Enter:")
+        say("   To open your assistant next time, %s:" % (
+            "open a Command Prompt, type this line and press Enter" if windows() else
+            "open Terminal, type this line and press Return"))
         say("      %s" % cfg["start_line"])
     elif "updated to start with Python" in lnk_msg and cfg.get("shortcut_fallback"):   # the move: where to turn
         say(SHORTCUT_FALLBACK_SAID)
@@ -1511,7 +1579,8 @@ def setup_seat(args):
 
 HARD_LIMITS = re.compile(r"<!-- seat-kit:hard-limits start.*?<!-- seat-kit:hard-limits end -->", re.S)
 HARD_LIMITS_BEGIN = "<!-- seat-kit:hard-limits start"
-PROTECTED = {"assistant.cmd", "assistant.ps1"}   # her own launcher: never created, replaced, renamed or deleted
+# her own launcher: never created, replaced, renamed or deleted (is_protected)
+PROTECTED = {"assistant.cmd", "assistant.ps1", "assistant.command"}
 BACKUPS = pathlib.PurePosixPath(".seat/backup")
 MANIFEST = "manifest.json"
 UNDONE = "undone.json"
@@ -1521,10 +1590,15 @@ MARKER_REL = seat_common.MARKER.as_posix()
 SETTINGS_REL = ".claude/settings.json"
 
 
+def is_protected(name):
+    """Is this the file name of her own launcher? 0.1.10: Assistant.command only off Windows, where it is one."""
+    return name.lower() in PROTECTED and not (windows() and name.lower() == "assistant.command")
+
+
 class _AdoptArgs(argparse.ArgumentParser):
     def error(self, message):
         raise Stop(4, "the adopt line was not understood (%s)" % message,
-                   'type it as: Assistant.cmd adopt --check "<your folder>", then without --check to do it')
+                   own_words('type it as: Assistant.cmd adopt --check "<your folder>", then without --check to do it'))
 
 
 def _sha(data):
@@ -1538,20 +1612,40 @@ def _file_sha(path):
         return None
 
 
-def _win(rel):
-    return str(pathlib.PureWindowsPath(rel))
+def _shown(rel):
+    """A name inside her folder, as this system writes it (0.1.10, item 17: until 0.1.9 always the Windows spelling,
+    which on a Mac read as one file name with a backslash in it). Unchanged on Windows."""
+    parts = [p for p in str(rel).replace("\\", "/").split("/") if p not in ("", ".")]
+    return os.path.join(*parts) if parts else ""
+
+
+def _shown_dir(shown):
+    """A dated backup folder under a path already shown: <shown><sep><date-time><sep>, this system's separator."""
+    return os.path.join(shown, "<date-time>", "")
 
 
 def _guard(folder, rel):
-    """Every adopt write and delete goes through here: a path inside the folder, never her launcher."""
+    """Every adopt write and delete goes through here: a path inside the folder, never her launcher. Joined part by
+    part onto the folder (its own flavor when it is a pure path), so it is the real path on every system."""
     pure = pathlib.PurePosixPath(str(rel).replace("\\", "/"))
     if pure.is_absolute() or not pure.parts or ".." in pure.parts or ":" in str(pure):
         raise Stop(5, "the kit was about to touch a path outside your folder (%s), so it stopped" % rel,
                    "send this line to whoever set up your assistant")
-    if any(part.lower() in PROTECTED for part in pure.parts):
+    if any(is_protected(part) for part in pure.parts):
         raise Stop(5, "the kit was about to touch your own launcher (%s), so it stopped" % rel,
                    "send this line to whoever set up your assistant")
-    return pathlib.Path(folder).joinpath(*pure.parts)
+    base = folder if isinstance(folder, pathlib.PurePath) else pathlib.Path(folder)
+    return base.joinpath(*pure.parts)
+
+
+def _user_words():
+    """0.1.10: who the plugin is registered for, in this system's words (unchanged on Windows)."""
+    return "your Windows user" if windows() else "your user account on this Mac"
+
+
+def _copy_line(src, dest):
+    """The line that copies a backup back by hand: Windows' copy /y (unchanged), a Mac's cp."""
+    return ('copy /y "%s" "%s"' if windows() else 'cp "%s" "%s"') % (src, dest)
 
 
 def _write(folder, rel, data):
@@ -1668,15 +1762,15 @@ def read_folder_settings(folder):
                 raise TypeError
             merge_settings(data, {})
         except (ValueError, TypeError, AttributeError):
-            raise Stop(4, "the settings file in your folder (.claude\\settings.json) is not in a shape the kit can "
-                          "read, so the send gate could not be put in place; nothing was changed",
+            raise Stop(4, "the settings file in your folder (%s) is not in a shape the kit can "
+                          "read, so the send gate could not be put in place; nothing was changed" % SETTINGS_SHOWN,
                        "send this line to whoever set up your assistant")
     local = {}
     try:
         local = json.loads((pathlib.Path(folder) / ".claude" / "settings.local.json").read_bytes())
     except (OSError, ValueError):
         pass
-    for name, d in ((".claude\\settings.json", data), (".claude\\settings.local.json", local)):
+    for name, d in ((SETTINGS_SHOWN, data), (_shown(".claude/settings.local.json"), local)):
         if isinstance(d, dict) and d.get("disableAllHooks") is True:
             raise Stop(4, "%s in your folder switches all hooks off (disableAllHooks), so the send gate could not "
                           "run; nothing was changed" % name, "send this line to whoever set up your assistant")
@@ -1727,7 +1821,7 @@ def gate_in_place(folder, gate):
 
 def her_launchers(folder):
     try:
-        return sorted(p for p in pathlib.Path(folder).iterdir() if p.name.lower() in PROTECTED and p.is_file())
+        return sorted(p for p in pathlib.Path(folder).iterdir() if is_protected(p.name) and p.is_file())
     except OSError:
         return []
 
@@ -1737,8 +1831,9 @@ def _launcher_line(launcher, *words):
     if launcher and launcher.lower().endswith(".ps1"):
         return '& "%s" %s' % (launcher, tail)
     if launcher:
-        return '"%s" %s' % (launcher, tail)
-    return "Assistant.cmd %s" % tail
+        # 0.1.10: on a Mac with sh, because a downloaded file has no runnable mark
+        return '%s"%s" %s' % ("" if windows() else "sh ", launcher, tail)
+    return own_words("Assistant.cmd %s") % tail
 
 
 def _new_backup_dir(folder):
@@ -1807,7 +1902,7 @@ def _modified_and_created(folder, plan):
 
 
 def print_check(folder, args, plan):
-    w = lambda rel: str(folder / _win(rel))   # noqa: E731
+    w = lambda rel: str(_guard(folder, rel))   # noqa: E731  (0.1.10: the real path, part by part)
     say("Check only: this is what adopting your folder would do. Nothing in your folder was written, and no plugin "
         "call was made.")
     say("")
@@ -1817,8 +1912,8 @@ def print_check(folder, args, plan):
         if plan["settings_new"] is None:
             say("A real run would change nothing in it: the send gate and every deny rule are already in place.")
         else:
-            say("A real run would only bring the send gate up to date in %s, after copying it to %s\\<date-time>\\:"
-                % (w(SETTINGS_REL), w(str(BACKUPS))))
+            say("A real run would only bring the send gate up to date in %s, after copying it to %s:"
+                % (w(SETTINGS_REL), _shown_dir(w(str(BACKUPS)))))
             for d in plan["added"]:
                 say("    deny rule: %s%s" % (d, " (the Slack bot's token file, new in 0.1.8)" if d in BOT_DENY else
                                          " (a Slack connector tool that posts or changes Slack, new in 0.1.8)"
@@ -1833,7 +1928,7 @@ def print_check(folder, args, plan):
                                               "Enter keeps \"%s\"" % (clean_name(folder.name) or "Assistant")))
         say("")
         say("The real run would, in this order:")
-        say("  %d. Make a backup folder first: %s\\<date-time>\\" % (n, w(str(BACKUPS))))
+        say("  %d. Make a backup folder first: %s" % (n, _shown_dir(w(str(BACKUPS)))))
         if modified:
             say("     and copy into it, before changing them:")
             for rel, _ in modified:
@@ -1877,9 +1972,9 @@ def print_check(folder, args, plan):
         n += 1
         say("  %d. Run the kit's self tests (they use temporary folders only)." % n)
     n = (n + 1) if not plan["again"] else 1
-    say("%sRegister the kit plugin for your Windows user (claude plugin marketplace add, then claude plugin install "
+    say("%sRegister the kit plugin for %s (claude plugin marketplace add, then claude plugin install "
         "%s, both --scope user; on a later run, update)." % ("  %d. " % n if not plan["again"] else "A real run would also ",
-                                                              PLUGIN_ID))
+                                                              _user_words(), PLUGIN_ID))
     say("     " + PLUGIN_EFFECT)
     if not os.path.isfile(args.claude or ""):
         say("     Claude Code was not found where the kit looks (%s), so the real run would stop before changing "
@@ -1909,9 +2004,10 @@ def how_to_start(folder, args):
     else:
         say("How to start your assistant: the same way as before, by opening Claude Code in %s." % folder)
     say("The send gate applies however the session is started, because it is in this folder's own settings "
-        "(.claude\\settings.json) with the full path of Python (%s)." % sys.executable)
+        "(%s) with the full path of Python (%s)." % (_shown(SETTINGS_REL), sys.executable))
     say('In the session, say "Start my assistant" to run the kit\'s start skill.')
-    say('Do not run Assistant.cmd without "adopt" for this folder: on its own it makes a separate, new assistant folder.')
+    say(own_words('Do not run Assistant.cmd without "adopt" for this folder: on its own it makes a separate, new '
+                  'assistant folder.'))
     say("To undo: %s" % _launcher_line(args.launcher, "adopt", "--undo", '"%s"' % folder))
 
 
@@ -1919,7 +2015,7 @@ def adopt(args):
     """The real run, or --check. Returns the folder."""
     folder_arg = clean_folder_arg(args.folder)
     if not folder_arg:
-        raise Stop(4, "no folder was given", 'type it as: Assistant.cmd adopt --check "<your folder>"')
+        raise Stop(4, "no folder was given", own_words('type it as: Assistant.cmd adopt --check "<your folder>"'))
     say("Step 4 of 6: checking your folder ... ", end="")
     why = adopt_refusal(folder_arg, args.kit_home, args.seat_home)
     if why:
@@ -1977,7 +2073,7 @@ def adopt(args):
             dest.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(str(folder / rel), str(dest))
             if _file_sha(dest) != _file_sha(folder / rel):
-                raise Stop(5, "the backup copy of %s did not match, so nothing was changed" % _win(rel),
+                raise Stop(5, "the backup copy of %s did not match, so nothing was changed" % _shown(rel),
                            "send this line to whoever set up your assistant")
         _write(folder, "%s/%s" % (bdir, MANIFEST), (json.dumps(manifest, indent=1) + "\n").encode("utf-8"))
         for d in made_dirs:                                       # 2. her files: added to, or made new
@@ -2000,14 +2096,14 @@ def adopt(args):
         if plan["gate_action"] != "keep":
             parts.append("send gate %s" % ("added" if plan["gate_action"] == "add" else "updated"))
         say("done (%s)" % "; ".join(parts))
-        say("   Backup of what changed, with the list of what was made: %s" % (folder / _win(str(bdir))))
+        say("   Backup of what changed, with the list of what was made: %s" % _guard(folder, str(bdir)))
         for rel, _ in modified:
-            say("     %s" % _win(rel))
+            say("     %s" % _shown(rel))
     if not gate_in_place(folder, plan["gate"]) or not seat_common.load_config(folder).get("adopted"):
         raise Stop(5, "after writing, the send gate or a deny rule is not in your folder's settings, so your folder is "
                       "NOT adopted", "do not use it as an adopted assistant; run %s and send this line to whoever set "
                                      "up your assistant" % _launcher_line(args.launcher, "adopt", "--undo", '"%s"' % folder))
-    say("   Checked: the send gate and all %d deny rules are in .claude\\settings.json" % len(DENY))
+    say("   Checked: the send gate and all %d deny rules are in %s" % (len(DENY), _shown(SETTINGS_REL)))
     record_adopted(args.kit_home, folder)
     if not args.no_plugin:
         try:
@@ -2079,10 +2175,10 @@ def undo_adopt(args):
             rel = m["path"]
             path, saved = _guard(folder, rel), _guard(folder, "%s/%s" % (pathlib.PurePath(bdir).relative_to(folder).as_posix(), m["backup"]))
             now = _file_sha(path)
-            back = "copy /y \"%s\" \"%s\"" % (saved, path)
+            back = _copy_line(saved, path)
             if now is not None and now == m.get("written_sha256") and _file_sha(saved) == m.get("before_sha256"):
                 _write(folder, rel, saved.read_bytes())
-                done.append("put back your %s from the backup" % _win(rel))
+                done.append("put back your %s from the backup" % _shown(rel))
                 continue
             add = (m.get("appended") or "").encode("utf-8")
             cur = path.read_bytes() if now is not None else b""
@@ -2103,7 +2199,7 @@ def undo_adopt(args):
                 continue
             if now == c.get("sha256"):
                 path.unlink()
-                done.append("removed %s (made by adopt, unchanged)" % _win(rel))
+                done.append("removed %s (made by adopt, unchanged)" % _shown(rel))
             else:
                 left.append("%s has changed since adopt (you or your assistant added to it), so it was left in place"
                             % path)
@@ -2113,11 +2209,12 @@ def undo_adopt(args):
             newest = backups[0][0]
             shutil.copyfile(str(marker), str(newest / "seat.json.at-undo"))
             _guard(folder, MARKER_REL).unlink()
-            done.append("removed the marker %s (a copy is kept in %s)" % (_win(MARKER_REL), newest))
+            done.append("removed the marker %s (a copy is kept in %s)" % (_shown(MARKER_REL), newest))
         else:
             left.append("%s is not an adopt marker, so it was left in place" % marker)
-    # round 4: the bot's token goes, as remove deletes it: the settings put back have no rule that guards it, no gate
-    token = folder / _win(BOT_FILES[0])
+    # round 4: the bot's token goes, as remove deletes it: the settings put back have no rule that guards it, no gate.
+    # 0.1.10 (item 17): by its real path, part by part; until 0.1.9 a Windows-spelled name, so on a Mac never found
+    token = _guard(folder, BOT_FILES[0])
     gone = []
     for p in (token, token.with_name(token.name + ".new")):
         if not p.is_file():
@@ -2126,15 +2223,15 @@ def undo_adopt(args):
             p.unlink()
             gone.append(str(p))
         except OSError as e:
-            left.append("%s (the token of your assistant's own Slack bot) could not be deleted (Windows said: %s). "
-                        "Delete that file by hand" % (p, kit_place.said(e)))
+            left.append("%s (the token of your assistant's own Slack bot) could not be deleted (%s said: %s). "
+                        "Delete that file by hand" % (p, kit_place.system_name(), kit_place.said(e)))
     if gone:
         done.append("deleted the token of your assistant's own Slack bot (%s): undo takes away the rules that kept "
                     "your assistant from reading it. The bot itself stays in Slack until you delete the app at "
                     "api.slack.com/apps" % ", ".join(gone))
     if (folder / BOT_FILES[1]).exists():   # made after adopt, by the loop: hers, never removed by undo
         left.append("%s is yours (the note of when the Slack line was last said, made after adopt), so it was left "
-                    "in place" % (folder / _win(BOT_FILES[1])))
+                    "in place" % _guard(folder, BOT_FILES[1]))
     for bdir, man in backups:
         for d in sorted(man.get("created_dirs", []), key=len, reverse=True):
             if d in (".seat", ".seat/backup"):
@@ -2142,7 +2239,7 @@ def undo_adopt(args):
             p = _guard(folder, d)
             try:
                 p.rmdir()
-                done.append("removed the empty folder %s" % _win(d))
+                done.append("removed the empty folder %s" % _shown(d))
             except OSError:
                 if p.exists():
                     left.append("%s still holds files made while the assistant was used, so it was left in place" % p)
@@ -2154,10 +2251,10 @@ def undo_adopt(args):
         say("   Left: " + line)
     say("Undo finished. Nothing else in your folder was touched; your own launcher was not touched.")
     say("The backups stay in %s, so nothing is lost; delete that folder by hand when you no longer want it."
-        % (folder / _win(str(BACKUPS))))
+        % _guard(folder, str(BACKUPS)))
     claude = args.claude if os.path.isfile(args.claude or "") else "claude"
-    say("The kit plugin is still registered for your Windows user (it only adds the start skill and gates nothing "
-        "outside an adopted folder). To remove it as well, run these two lines:")
+    say("The kit plugin is still registered for %s (it only adds the start skill and gates nothing "
+        "outside an adopted folder). To remove it as well, run these two lines:" % _user_words())
     say('   "%s" plugin uninstall %s' % (claude, PLUGIN_ID))
     say('   "%s" plugin marketplace remove %s' % (claude, MARKETPLACE))
     return folder
@@ -2197,7 +2294,8 @@ def adopt_main(argv):
 
 class _SelftestArgs(argparse.ArgumentParser):
     def error(self, message):
-        raise Stop(4, "the selftest line was not understood (%s)" % message, "type it as: Assistant.cmd selftest")
+        raise Stop(4, "the selftest line was not understood (%s)" % message,
+                   own_words("type it as: Assistant.cmd selftest"))
 
 
 def selftest_main(argv):
@@ -2210,7 +2308,7 @@ def selftest_main(argv):
     except Stop as e:
         say(str(e))
         return 1
-    say("Step 4 of 6: running the kit's self tests only (%s) ... " % SELFTEST_TAKES, end="")
+    say("Step 4 of 6: running the kit's self tests only (%s) ... " % own_words(SELFTEST_TAKES), end="")
     res = run_suite(args.kit_home, progress=say_progress)
     names = failed_names(res)
     # after progress lines, say() puts "Step 4 of 6: " back in front, so the result is on its own clear line
@@ -2219,7 +2317,7 @@ def selftest_main(argv):
     say("Self test only: nothing was installed or set up, no plugin call was made, and no folder of yours was touched.")
     say("Kit version:  %s" % kit_version())
     say("Python:       %s (%s)" % (platform.python_version(), sys.executable))
-    say("Windows:      %s" % windows_version())
+    say("%-14s%s" % (os_label() + ":", os_version()))
     say(tests_line(res))
     if res.get("not_run"):   # build-only checks: never loaded here, so never counted as ran or skipped
         say("Not run here: " + NOT_RUN_HERE % len(res["not_run"]))
@@ -2256,7 +2354,11 @@ def signin_main(argv):
     """Start at sign-in, on or off (0.1.8). Run by the seat-start skill from the seat folder when the person answers
     the first-run question or says "start at sign-in" / "stop starting at sign-in". On: one shortcut in the Startup
     folder, the same as the desktop one but ending in --no-update (round 5: a start at sign-in never downloads a kit).
-    Off: every shortcut there whose target is the kit's (never by its name)."""
+    Off: every shortcut there whose target is the kit's (never by its name). 0.1.10: refused on a Mac, first, before
+    anything is read or written."""
+    if not windows():
+        say(MAC_SIGNIN_REFUSED)
+        return 1
     ap = argparse.ArgumentParser(prog="seat_setup.py signin")
     ap.add_argument("what", choices=["on", "off"])
     ap.add_argument("--seat", default=os.getcwd())

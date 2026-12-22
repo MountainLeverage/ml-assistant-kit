@@ -158,8 +158,49 @@ def end(note):
 
 # ---------------------------------------------------------------- one loop per seat
 
+CLAUDE_NAMES = ("claude.exe", "claude")   # 0.1.10: Claude Code's process name on Windows, and on a Mac
+
+
+def _ps_processes(run=subprocess.run):
+    """0.1.10 (item 11), off Windows: the same table from `ps` (macOS and Linux), read twice because a command line
+    and a program name may both hold spaces: pid, parent, start time and program name; then pid and command line.
+    None when ps cannot be read. The start time is ps's lstart, read in the C locale."""
+    env = dict(os.environ, LC_ALL="C", LANG="C")
+    try:
+        # one -o per column: BSD ps (a Mac) may read the text after a first "=" as that column's whole header. -ww: whole
+        # lines; without it a Mac's ps cuts each at 79 characters when no stream is a terminal
+        head = run(["ps", "-A", "-o", "pid=", "-o", "ppid=", "-o", "lstart=", "-o", "comm=", "-ww"],
+                   capture_output=True, text=True, errors="replace", timeout=60, env=env)
+        cmds = run(["ps", "-A", "-o", "pid=", "-o", "command=", "-ww"], capture_output=True, text=True,
+                   errors="replace", timeout=60, env=env)
+        if head.returncode != 0 or cmds.returncode != 0:
+            return None
+    except Exception:  # noqa: BLE001
+        return None
+    lines = {}
+    for ln in cmds.stdout.splitlines():
+        parts = ln.strip().split(None, 1)
+        if parts and parts[0].isdigit():
+            lines[int(parts[0])] = parts[1] if len(parts) > 1 else ""
+    procs = {}
+    for ln in head.stdout.splitlines():
+        parts = ln.strip().split(None, 7)
+        if len(parts) < 8 or not (parts[0].isdigit() and parts[1].isdigit()):
+            continue
+        try:
+            started = int(time.mktime(time.strptime(" ".join(parts[2:7]), "%a %b %d %H:%M:%S %Y")))
+        except (ValueError, OverflowError):
+            started = 0
+        name = os.path.basename(parts[7].strip()).lower()
+        pid = int(parts[0])
+        procs[pid] = (int(parts[1]), name, lines.get(pid, ""), started)
+    return procs or None
+
+
 def _processes():
     """{pid: (ppid, exe name, command line, start epoch)} for every process, or None."""
+    if sys.platform != "win32":
+        return _ps_processes()
     ps = ("Get-CimInstance Win32_Process | ForEach-Object { [pscustomobject]@{"
           "p=$_.ProcessId; pp=$_.ParentProcessId; n=$_.Name; c=$_.CommandLine; "
           "s=$(if ($_.CreationDate) { ([DateTimeOffset]($_.CreationDate)).ToUnixTimeSeconds() } else { 0 })"
@@ -176,7 +217,8 @@ def _processes():
 
 
 def claude_exe():
-    return shutil.which("claude") or str(pathlib.Path.home() / ".local" / "bin" / "claude.exe")
+    native = "claude.exe" if sys.platform == "win32" else "claude"     # 0.1.10: a Mac's native install has no .exe
+    return shutil.which("claude") or str(pathlib.Path.home() / ".local" / "bin" / native)
 
 
 def _seats():
@@ -197,19 +239,27 @@ def _seat_of(pid, procs, seats):
         p = procs.get(cur)
         if p is None or (p[3] and child_started and p[3] > child_started + 2):
             return None  # parent gone, or its pid was reused by a younger process
-        if p[1] == "claude.exe" and (seats is None or cur in seats):
+        # 0.1.10, off Windows: a session `claude agents` named counts whatever ps calls its program (a Mac's native
+        # install may run under a version-numbered file name; NOT VERIFIED on a Mac)
+        named = p[1] in CLAUDE_NAMES or (sys.platform != "win32" and bool(seats))
+        if named and (seats is None or cur in seats):
             return cur
         child_started, cur = p[3], p[0]
     return None
 
 
 SLEEP_RE = re.compile(r"tick\.py\"?\s+(?:--seat(?:=|\s+)(?:\"[^\"]*\"|\S+)\s+)?sleep\b")
+OWN_LINE_RE = re.compile(r"tick\.py\b.*\b(?:check|sleep)\b")
 
 
 def _loop_holders():
     """([(session pid, label, wake epoch)] per armed sleeper of this seat, own session pid); (None, None) if unknown."""
     procs = _processes()
     if not procs or os.getpid() not in procs:
+        return None, None
+    # 0.1.10, off Windows: this process was started as `tick.py ... check` or `sleep`. When its own line does not say so
+    # to the end, ps cut the lines, a sleeper could not be seen either, and FREE would be a guess
+    if sys.platform != "win32" and not OWN_LINE_RE.search(procs[os.getpid()][2]):
         return None, None
     seats = _seats()
     mine = _seat_of(os.getpid(), procs, seats)
