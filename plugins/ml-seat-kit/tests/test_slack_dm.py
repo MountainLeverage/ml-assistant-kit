@@ -645,8 +645,8 @@ class TokenAtRest(Base):
                 self.write_bot()
         finally:
             dm.os.replace = real
-        self.assertEqual(len(seen), 1)
-        self.assertNotIn(LEAK, seen[0].lower())
+        self.assertEqual(len(seen), 3)                      # it tries three times, 0.1.11
+        self.assertFalse([tried for tried in seen if LEAK in tried.lower()])
         self.assertEqual(sorted(p.name for p in (self.seat / ".seat").iterdir()), [".gitignore", "seat.json"])
 
     def test_the_token_never_goes_through_a_child_process_or_the_environment(self):

@@ -6,7 +6,9 @@
     python -I tick.py [--seat <folder>] end "<note>" -> rewrites state/loop_state.json (its time is the liveness signal)
     python -I tick.py [--seat <folder>] sleep        -> the sleeper: run it in the background; it exits when the next
                                                         tick is due (30 min by day, 60 at night and on weekends) or a
-                                                        promise comes due; prints REFUSED at once if a loop is armed
+                                                        promise comes due; prints REFUSED at once if a loop is armed.
+                                                        Only when the person turned it on (slack_dm.py listen on): it
+                                                        also wakes for what they write to the assistant's Slack bot
 
 Only one session may run the loop. A loop is "armed" when a `tick.py sleep` process runs under a live Claude
 session of this seat folder. There is no lock file to go stale: the process list and `claude agents --json` are the
@@ -45,13 +47,24 @@ def set_root(root):
     STATE = ROOT / "state" / "loop_state.json"
 
 
+def _say(text):
+    """The one way this script prints a value it did not write itself: always one line (seat_common.one_line). The only
+    print of more than one line is the message block that slack_dm.look built."""
+    print(seat_common.one_line(text))
+
+
 def _read_state():
-    """loop_state.json, or a stand-in that re-reads the last 24 hours when it is missing or unreadable."""
+    """loop_state.json, or a stand-in that re-reads the last 24 hours when it is missing or unreadable, or when its times
+    are no numbers (begin prints one of them)."""
     try:
-        return json.loads(STATE.read_text(encoding="utf-8"))
-    except (OSError, ValueError) as e:
+        s = json.loads(STATE.read_text(encoding="utf-8"))
+        for key in ("last_pass_epoch", "tick_started"):
+            if key == "last_pass_epoch" or key in s:
+                s[key] = int(s[key])
+        return s
+    except Exception as e:  # noqa: BLE001
         if STATE.exists():
-            print("STATE UNREADABLE (%s): searching from 24 h ago; end rewrites it" % type(e).__name__)
+            _say("STATE UNREADABLE (%s): searching from 24 h ago; end rewrites it" % type(e).__name__)
         return {"last_pass_epoch": int(time.time()) - 24 * 3600}
 
 
@@ -135,15 +148,15 @@ def begin():
     today = datetime.date.today().isoformat()
     line = _backup_line(seat_common.load_config(ROOT))
     if line and s.get("backup_said") != today:
-        print(line)
+        _say(line)
         s["backup_said"] = today
     _write_state(s)
     for w in _wake_lines():
-        print(w)
+        _say(w)
     line = _brief_line()
     if line:
-        print(line)
-    print("KIT: loop steps are in %s" % (seat_common.KIT_ROOT / "skills" / "seat-start" / "loop.md"))
+        _say(line)
+    _say("KIT: loop steps are in %s" % (seat_common.KIT_ROOT / "skills" / "seat-start" / "loop.md"))
 
 
 def end(note):
@@ -274,6 +287,14 @@ def _loop_holders():
     return held, mine
 
 
+def from_claude():
+    """True when Claude Code started this process, or when that can not be ruled out (slack_dm.py listen on)."""
+    if os.environ.get("CLAUDECODE") or os.environ.get("CLAUDE_CODE_ENTRYPOINT"):
+        return True
+    procs = _processes()
+    return not procs or os.getpid() not in procs or _seat_of(os.getpid(), procs, None) is not None
+
+
 def _describe(held):
     parts = ["%s (pid %d), next check about %s" % (label, sess, time.strftime("%I:%M %p", time.localtime(wake)).lstrip("0"))
              for sess, label, wake in held]
@@ -285,15 +306,50 @@ def check():
     if held is None:
         print("UNKNOWN: could not read the process list; treat as FREE")
     elif held:
-        print("HELD: " + _describe(held) + ". Do not start a second loop.")
+        _say("HELD: " + _describe(held) + ". Do not start a second loop.")
     else:
         print("FREE: no check loop is running; this session may start it")
 
 
+def _slack_look(mine, now, said):
+    """slack_dm.look, or [] at once with no bot, one that does not listen, or a paused seat. Never raises."""
+    if (ROOT / "state" / "STOP").exists():
+        return []
+    # the plain mark, not state/slack_listen.json: a lost record must be noticed by the look, never end it silently
+    try:
+        if json.loads((ROOT / ".seat" / "slack_bot.json").read_text(encoding="utf-8")).get("listens") is not True:
+            return []
+    except Exception:  # noqa: BLE001  (no bot, or a file that can not be read: said when a note is sent)
+        return []
+
+    def gone():                             # the chat this sleeper would wake was closed: leave the message unread
+        procs = _processes() if mine is not None else None
+        return bool(procs) and mine not in procs
+    try:
+        import slack_dm
+        return slack_dm.look(ROOT, now, gone)
+    except Exception as e:  # noqa: BLE001  (a full disk, a surprise): the loop goes on without it
+        # a bot whose file does not open says so when a note is sent, so not here
+        # by its name: when the import itself failed there is no slack_dm.Refused to compare with
+        if type(e).__name__ != "Refused" and not said:    # once in this sleep, never the error's own text
+            said.append(1)
+            _say("SLACK LISTENING did not work this sleep (%s)" % type(e).__name__)
+        return []
+
+
+def _slack_notes():
+    try:
+        import slack_dm
+        for line in slack_dm.listen_notes(ROOT):
+            _say(line)
+    except Exception:  # noqa: BLE001
+        pass
+
+
 def sleep(poll_s=POLL_S, now_fn=time.time, sleep_fn=time.sleep):
-    held, _ = _loop_holders()
+    held, mine = _loop_holders()
     if held:
-        print("REFUSED: " + _describe(held) + ". Do not re-arm; say so in one line.")
+        _say("REFUSED: " + _describe(held) + ". Do not re-arm; say so in one line.")
         return
     cad = cadence()
     now = now_fn()
@@ -304,6 +360,7 @@ def sleep(poll_s=POLL_S, now_fn=time.time, sleep_fn=time.sleep):
     deadline = min(max(due, now + 120), now + cad, _brief_wake(now))
     import wakes
     wakes.set_root(ROOT)
+    said = []
     while True:
         left = deadline - now_fn()
         if left <= 0:
@@ -313,13 +370,22 @@ def sleep(poll_s=POLL_S, now_fn=time.time, sleep_fn=time.sleep):
                 print("WAKE: early (a promise came due). Act on each SEAT WAKE line below, close it with the command "
                       "it names, then re-arm the sleeper; the full check keeps its time.")
                 for w in _wake_lines(now=now_fn()):
-                    print(w)
+                    _say(w)
+                _slack_notes()
                 return
         except Exception as e:  # noqa: BLE001
-            print("WAKES UNREADABLE this sleep: %s %s" % (type(e).__name__, str(e)[:120]))
+            _say("WAKES UNREADABLE this sleep: %s %s" % (type(e).__name__, str(e)[:120]))
             poll_s = max(left, 1)
-        sleep_fn(min(poll_s, max(left, 0.01)))
-    print("WAKE: check loop tick. Read %s and run one tick." % (seat_common.KIT_ROOT / "skills" / "seat-start" / "loop.md"))
+        lines = _slack_look(mine, now_fn(), said)       # after the promises: a due one never waits for Slack
+        if lines is None:
+            return
+        if lines:
+            print("\n".join(lines))        # slack_dm.look's own block: it marks every line of the message itself
+            _slack_notes()
+            return
+        sleep_fn(min(poll_s, max(deadline - now_fn(), 0.01)))
+    _say("WAKE: check loop tick. Read %s and run one tick." % (seat_common.KIT_ROOT / "skills" / "seat-start" / "loop.md"))
+    _slack_notes()
 
 
 def main(argv=None):
@@ -327,7 +393,7 @@ def main(argv=None):
     try:
         root, rest = seat_common.resolve_seat(argv)
     except seat_common.NotASeat as e:
-        print(e)
+        _say(e)
         return 2
     set_root(root)
     cmd = rest[0] if rest else ""

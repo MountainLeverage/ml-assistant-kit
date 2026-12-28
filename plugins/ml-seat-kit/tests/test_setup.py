@@ -57,6 +57,30 @@ class Setup(unittest.TestCase):
         self.assertIn("Step 5 of 6: setting up your assistant's folder ... ", out)
         self.assertIn("What only you can do", out)
 
+    def test_a_setup_on_python_3_9_writes_the_same_files(self):
+        """Path.write_text knows `newline` only from Python 3.10 on. A Mac with only Apple's own tools has 3.9."""
+        def files():
+            seat, _, _ = self.run_setup()
+            seat, _, _ = self.run_setup(ask=True)                # a repeat also writes the names again
+            return {rel: (seat / rel).read_bytes() for rel in ("CLAUDE.md", ".claude/settings.json", "state/senders.md",
+                                                               "state/open-items.md")}
+        now = files()
+
+        def write_text_3_9(self, data, encoding=None, errors=None):
+            with self.open(mode="w", encoding=encoding, errors=errors) as f:
+                return f.write(data)
+        self.td.cleanup()
+        self.td = tempfile.TemporaryDirectory()
+        self.tmp = _helpers.real(self.td)
+        (self.tmp / "kit").mkdir()
+        with mock.patch.object(pathlib.Path, "write_text", write_text_3_9):
+            then = files()
+        self.assertEqual(set(now), set(then))
+        for rel in now:
+            self.assertNotIn(b"\r\n", then[rel], rel)
+        for rel in ("CLAUDE.md", "state/senders.md", "state/open-items.md"):     # settings.json names the temp folder
+            self.assertEqual(now[rel], then[rel], rel)
+
     def test_settings_hold_deny_rules_and_the_gate_only(self):
         seat, _, _ = self.run_setup()
         data = json.loads((seat / ".claude" / "settings.json").read_text())

@@ -81,7 +81,7 @@ def main(argv=None):
         print("FAILED: no backup folder chosen yet; run with --set \"<folder>\"")
         return 2
     ok, msg = backup(root, cfg["backup_dir"])
-    print(msg)
+    print(seat_common.one_line(msg))
     return 0 if ok else 1
 
 

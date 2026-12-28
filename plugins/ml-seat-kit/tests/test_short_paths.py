@@ -261,6 +261,7 @@ def whole_suite(temp, kit=None, **limits):
     """The kit's whole suite in a child Python whose TEMP and TMP are `temp`, through run_suite, silent (no progress
     on the person's console). Returns (run_suite's result, why it failed or None)."""
     env = dict(os.environ, TEMP=temp, TMP=temp)
+    env.pop("TMPDIR", None)    # Git Bash sets it, and Python reads it before TEMP
     env[CHILD_FLAG] = "1"
     env.pop(_helpers.RELEASE_BUILD, None)    # the build-only tests ran in the outer run; never again in here
     limits.setdefault("total", INNER_TOTAL)

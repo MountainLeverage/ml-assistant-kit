@@ -1,7 +1,8 @@
 #!/bin/sh
 # Starts your assistant on a Mac (0.1.10). The same steps and lines as Assistant.cmd, in plain POSIX sh, with one
 # difference: it installs nothing. When Claude Code or Python is missing it stops and says what to do.
-# Open it with a double-click in Finder, or in Terminal type sh and a space, drag this file in, and press Return.
+# To open it: in Terminal type sh and a space, drag this file into that window, and press Return. A double-click in
+# Finder does not start a downloaded copy (it has no runnable mark), so no text of the kit offers one.
 # Test switches, as in Assistant.cmd: SEAT_KIT_SOURCE, SEAT_KIT_HOME, SEAT_HOME, SEAT_DESKTOP, SEAT_KIT_DRY_OPEN=1.
 # (No SEAT_KIT_SIMULATE_MISSING: there is no installer here to simulate.)
 # Modes, as in Assistant.cmd: setup, selftest, adopt [--check | --undo] "<your folder>". remove is refused on a Mac.
@@ -29,8 +30,8 @@ stop() {
 AGAIN="start this file again the same way you started it now"
 CR="$(printf '\r')"
 
-# Where this file is. A double-click starts it in the home folder, so the folder it is in comes from its own path,
-# never from the current folder.
+# Where this file is. A double-click starts it in the home folder, and a line typed in Terminal in whatever folder that
+# window is in, so the folder it is in comes from its own path, never from the current folder.
 case "$0" in
   */*) SELF_DIR="${0%/*}" ;;
   *) SELF_DIR="." ;;
@@ -71,7 +72,7 @@ fi
 
 KIT_SOURCE='PUT-KIT-ZIP-ADDRESS-HERE'
 KIT_SHA256='PUT-KIT-SHA256-HERE'
-KIT_NEED='0.1.10'
+KIT_NEED='0.1.11'
 if [ -n "${SEAT_KIT_SOURCE-}" ]; then KIT_SOURCE="$SEAT_KIT_SOURCE"; fi
 # 0.1.9, as in Assistant.cmd: a kit zip from an https address runs only when its sha256 is KIT_SHA256, the hash
 # make_kit.py stamps on this file when it is handed out. No pin here (the copy inside the zip): nothing is downloaded.

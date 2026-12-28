@@ -385,7 +385,7 @@ def main(argv=None):
     except ValueError as e:
         print("error: %s" % e)
         return 2
-    print("\n".join(out))
+    print("\n".join(seat_common.one_line(ln) for ln in out))
     return 0
 
 

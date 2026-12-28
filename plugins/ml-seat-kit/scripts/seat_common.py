@@ -85,6 +85,13 @@ def save_config(root, cfg):
     os.replace(tmp, path)
 
 
+def one_line(text):
+    """`text` with every line end in it (each one Python knows) as a space. For any value from a file, from Slack or
+    from an error that a script of the check loop prints: it can then never start a line of its own, and so never look
+    like a message block of the person (loop.md, "A message from the person in Slack")."""
+    return " ".join(str(text).splitlines())
+
+
 def utf8_stdout():
     """A wake row or subject with an emoji must not crash print on a cp1252 console."""
     for stream in (sys.stdout, sys.stderr):

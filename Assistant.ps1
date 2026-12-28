@@ -19,9 +19,9 @@ $Remove = ($args.Count -gt 0 -and $args[0] -eq 'remove')
 $NoInst = if ($Adopt) { 'adopt' } elseif ($SelfTest) { 'selftest' } elseif ($Remove) { 'remove' } else { '' }
 $Mode = if ($SelfTest) { 'selftest' } elseif ($Remove) { 'remove' } else { '' }
 if ($Adopt -and ($args -contains '--check')) { $Mode = 'check' } elseif ($Adopt -and ($args -contains '--undo')) { $Mode = 'undo' }
-$KitSource = 'https://github.com/MountainLeverage/ml-assistant-kit/releases/download/v0.1.10/seat-kit.zip'
+$KitSource = 'https://github.com/MountainLeverage/ml-assistant-kit/releases/download/v0.1.11/seat-kit.zip'
 $KitSha256 = 'PUT-KIT-SHA256-HERE'
-$KitNeed = '0.1.10'   # the oldest kit self test, adopt and remove may run: this launcher's own version
+$KitNeed = '0.1.11'   # the oldest kit self test, adopt and remove may run: this launcher's own version
 if ($env:SEAT_KIT_SOURCE) { $KitSource = $env:SEAT_KIT_SOURCE }
 $KitHome = if ($env:SEAT_KIT_HOME) { $env:SEAT_KIT_HOME } else { Join-Path $env:LOCALAPPDATA 'seat-kit' }
 $Seats = if ($env:SEAT_HOME) { $env:SEAT_HOME } else { Join-Path $env:USERPROFILE 'Assistant' }

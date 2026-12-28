@@ -24,9 +24,9 @@ if /i "%~1"=="selftest" set "SELFTEST=1" & set "NOINST=selftest" & set "MODE=sel
 if /i "%~1"=="remove" set "REMOVE=1" & set "NOINST=remove" & set "MODE=remove"
 if defined ADOPT for %%a in (%*) do if /i "%%~a"=="--check" set "MODE=check"
 if defined ADOPT for %%a in (%*) do if /i "%%~a"=="--undo" set "MODE=undo"
-set "KIT_SOURCE=https://github.com/MountainLeverage/ml-assistant-kit/releases/download/v0.1.10/seat-kit.zip"
+set "KIT_SOURCE=https://github.com/MountainLeverage/ml-assistant-kit/releases/download/v0.1.11/seat-kit.zip"
 set "KIT_SHA256=PUT-KIT-SHA256-HERE"
-set "KIT_NEED=0.1.10"
+set "KIT_NEED=0.1.11"
 if defined SEAT_KIT_SOURCE set "KIT_SOURCE=%SEAT_KIT_SOURCE%"
 rem 0.1.9: a kit zip from an https address runs only when its sha256 is KIT_SHA256, the hash make_kit.py stamps on
 rem this file when it is handed out. No pin here (the copy inside the zip, or a launcher from before 0.1.9): nothing is

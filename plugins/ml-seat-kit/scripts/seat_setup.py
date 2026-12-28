@@ -77,6 +77,7 @@ import subprocess
 import sys
 import threading
 import time
+import unicodedata
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import seat_common  # noqa: E402
@@ -140,6 +141,13 @@ GATE_MATCHER = ("mcp__.*([Ss]end|SEND|[Rr]eply|REPLY|[Ff]orward|FORWARD|[Rr]espo
 SETTINGS_SHOWN = os.path.join(".claude", "settings.json")   # 0.1.10: this system's separator (unchanged on Windows)
 RULES_ADDED = ("   %d new safety rules from this kit version were added to your assistant's settings "
                "(" + SETTINGS_SHOWN + "); your own rules were not changed.")
+DASH_TAKEN_OFF = ("   %d rules that refuse a tool in " + SETTINGS_SHOWN + " had a dash in front, so they did nothing. The "
+                  "dash was taken off, and they work now: %s")
+DASH_TWICE = "(One that is there without the dash too is taken out; the rule itself stays.)"
+DASH_LEFT = ("   Check: %d of your permission rules in %s have a dash in front, so they do nothing: %s\n"
+             "   What to do: in your assistant's window type /permissions and press Enter, delete each of them, and add "
+             "it again as only the name, with no dash. The kit leaves these to you: it never allows a tool for you, and it "
+             "does not change settings.local.json, which is your own file.")
 SHORTCUT_FALLBACK_IF = "   If this shortcut ever stops working (for example, Python was moved or removed), "
 SHORTCUT_FALLBACK_SAID = SHORTCUT_FALLBACK_IF + "open a Command Prompt, type this line and press Enter:"
 SIGNIN_GONE = ("   The sign-in shortcut %s was deleted, so your assistant no longer starts when you sign in to Windows. "
@@ -376,6 +384,15 @@ def clean_name(s):
     return re.sub(r"\s+", " ", s)[:40]
 
 
+def clean_leader(s):
+    """One name or email address as it was typed: accents, apostrophes and an address stay whole. Taken out is what
+    could break the senders table or CLAUDE.md: a pipe, a line break, control characters, < > { } and backticks."""
+    kept = "".join(c if unicodedata.category(c)[0] in "LMN" or c in " .@_+-'\u2019&%=/!#~()" else
+                   " " if c.isspace() or c in "|<>" else "" for c in unicodedata.normalize("NFC", s or ""))
+    kept = " ".join(kept.split())[:254]                     # 254: the longest an email address can be
+    return kept if any(c.isalnum() for c in kept) else ""
+
+
 REMOVED_NAME = re.compile(r"\.removed-\d{8}-\d{6}(-\d+)?$", re.I)   # a folder remove moved aside: never a seat again
 
 
@@ -419,7 +436,7 @@ def ask_questions():
         parts = []
         for q in ("   Your first name: ",
                   "   A name for your assistant (Enter for \"Assistant\"): ",
-                  "   Your leadership, whose mail must always reach you (names, commas between): "):
+                  "   Your leadership, whose mail must always reach you (names or email addresses, commas between): "):
             try:
                 parts.append(input(q))
             except EOFError:
@@ -427,7 +444,7 @@ def ask_questions():
         say("   Thank you. Setting up ... ", end="")
     person = clean_name(parts[0])
     seat = clean_name(parts[1])
-    leaders = [clean_name(x) for x in parts[2].split(",") if clean_name(x)]
+    leaders = [x for x in map(clean_leader, re.split("[,;]", parts[2])) if x]
     return person, seat, leaders
 
 
@@ -451,26 +468,72 @@ def render(template, cfg):
 ABOUT = re.compile(r"<!-- seat-kit:about start.*?<!-- seat-kit:about end -->", re.S)
 
 
+def write_lf(path, text):
+    """The text with its line ends as they are, on every system. write_text(newline=) is not there on Python 3.9."""
+    path.write_bytes(text.encode("utf-8"))
+
+
 def write_claude_md(seat, cfg, refresh):
     path = seat / "CLAUDE.md"
     fresh = render((KIT / "templates" / "CLAUDE.md").read_text(encoding="utf-8"), cfg)
     if not path.exists():
-        path.write_text(fresh, encoding="utf-8", newline="\n")
+        write_lf(path, fresh)
         return "written"
     if refresh:
         old = path.read_text(encoding="utf-8")
         block = ABOUT.search(fresh)
         if block and ABOUT.search(old):
-            path.write_text(ABOUT.sub(lambda _m: block.group(0), old, count=1), encoding="utf-8", newline="\n")
+            write_lf(path, ABOUT.sub(lambda _m: block.group(0), old, count=1))
             return "updated"
     return "kept"
 
 
-def write_settings(seat, gate, added_out=None):
+# A rule pasted with the dash or bullet of a list in front ("- mcp__...") matches no tool. Only a whole tool name
+# (mcp__...) or Tool(...) behind it counts as plainly that; "*" needs a space behind it, because it is a wildcard too.
+_BULLETS = r"\s*(?:(?:[-\u2013\u2014\u2022]|\*(?=\s))\s*)+"
+DASHED = re.compile(_BULLETS + r"(mcp__[\w.*-]+|[A-Z][A-Za-z]+\(.*\))\s*")
+
+
+def undashed(rule):
+    m = DASHED.fullmatch(rule) if isinstance(rule, str) else None
+    return m.group(1) if m else None
+
+
+def repair_deny(deny):
+    """Takes the dash off in place, for rules that REFUSE a tool only: that can never allow anything. A dashed rule that is
+    there without the dash too is taken out: it did nothing, and the rule itself stays. Returns the names of both."""
+    fixed = [undashed(d) for d in deny if undashed(d)]
+    out = []
+    for d in deny:
+        name = undashed(d)
+        if not name or (name not in deny and name not in out):
+            out.append(name or d)
+    deny[:] = out
+    return fixed
+
+
+def dash_notes(seat):
+    """What setup and adopt say about rules in the seat's two settings files that still have a dash in front. The kit
+    changes none of these: an allow rule that starts to work is a permission, and that is the person's to give."""
+    lines = []
+    for rel in (".claude/settings.json", ".claude/settings.local.json"):
+        try:
+            perms = json.loads((pathlib.Path(seat) / rel).read_text(encoding="utf-8-sig"))["permissions"]
+            names = [undashed(r) for kind in ("allow", "ask", "deny") if isinstance(perms.get(kind), list)
+                     for r in perms[kind] if undashed(r)]
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            continue
+        if names:
+            lines.append(DASH_LEFT % (len(names), _shown(rel), ", ".join(names)))
+    return lines
+
+
+def write_settings(seat, gate, added_out=None, fixed_out=None):
     """The seat's project settings: deny rules and the one send gate hook. Adds missing deny entries and replaces only
-    the kit's own gate entry; never removes her entries or allows anything. A file it cannot read stops setup: a seat
+    the kit's own gate entry; allows nothing, and takes out none of her entries but a deny rule with a pasted dash that
+    is there without it too (repair_deny). A file it cannot read stops setup: a seat
     without its gate must not open. added_out, when given, gets the deny rules added to a file that was already there
-    (an upgrade), so setup can say so in one line (RULES_ADDED)."""
+    (an upgrade), so setup can say so in one line (RULES_ADDED); fixed_out gets the deny rules a dash was taken off."""
     path = seat / ".claude" / "settings.json"
     path.parent.mkdir(exist_ok=True)
     existed = path.exists()
@@ -485,26 +548,33 @@ def write_settings(seat, gate, added_out=None):
         raise Stop(5, "the settings file in your assistant's folder (%s) is not in a shape the kit "
                       "can read, so the send gate could not be put in place" % SETTINGS_SHOWN,
                    "send this line to whoever set up your assistant")
+    fixed = repair_deny(deny)
     added = [d for d in DENY if d not in deny]
     hooks = [e for e in pre if not _is_gate(e)] + [gate]
-    if not added and hooks == pre and path.exists():
+    if not added and not fixed and hooks == pre and path.exists():
         return "kept"
     deny.extend(added)
     pre[:] = hooks
-    path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8", newline="\n")
+    write_lf(path, json.dumps(data, indent=2) + "\n")
     if existed and added_out is not None:
         added_out.extend(added)
+    if fixed_out is not None:
+        fixed_out.extend(fixed)
     return "written"
 
 
-def seed_state(seat):
+def seed_state(seat, leaders=()):
+    """Writes each state file that is not there yet. A NEW senders.md gets one leadership row per person named."""
     made = []
     (seat / "state").mkdir(parents=True, exist_ok=True)
     (seat / ".cache").mkdir(exist_ok=True)
     for rel, tpl in STATE_FILES.items():
         p = seat / rel
         if not p.exists():
-            p.write_text((KIT / "templates" / tpl).read_text(encoding="utf-8"), encoding="utf-8", newline="\n")
+            text = (KIT / "templates" / tpl).read_text(encoding="utf-8")
+            if rel == "state/senders.md":
+                text += "".join("| %s | leadership | named at setup |\n" % x for x in map(clean_leader, leaders) if x)
+            write_lf(p, text)
             made.append(rel)
     for rel in EMPTY_FILES:
         p = seat / rel
@@ -1500,11 +1570,11 @@ def setup_seat(args):
     cfg["python"] = sys.executable
     cfg["kit_version"] = kit_version()
     seat_common.save_config(seat, cfg)                 # the marker: from here on this folder is a seat
-    made = seed_state(seat)
+    made = seed_state(seat, cfg.get("leadership") or [])
     claude_md = write_claude_md(seat, cfg, refresh)
     ensure_gate_file(args.kit_home, 5)
-    rules_added = []
-    settings = write_settings(seat, gate_hook(sys.executable, args.kit_home), rules_added)
+    rules_added, rules_fixed = [], []
+    settings = write_settings(seat, gate_hook(sys.executable, args.kit_home), rules_added, rules_fixed)
     notes = []
     if cfg.get("tests_passed_for") != kit_version() and not args.no_tests:
         ok, tail = run_self_tests(args.kit_home)
@@ -1555,6 +1625,10 @@ def setup_seat(args):
     say("done (%s; %s)" % (long_path(seat), "; ".join(notes)))
     if rules_added:
         say(RULES_ADDED % len(rules_added))
+    if rules_fixed:
+        say(DASH_TAKEN_OFF % (len(rules_fixed), ", ".join(rules_fixed)))
+    for line in dash_notes(seat):
+        say(line)
     if signin_gone:
         say(SIGNIN_GONE % signin_gone)
     if lnk is None and not cfg["start_line"]:   # round 5: no line names a missing launcher copy
@@ -1778,8 +1852,9 @@ def read_folder_settings(folder):
 
 
 def merge_settings(data, gate):
-    """(new settings, deny rules added, gate action 'add'|'replace'|'keep'). Her keys, rules and hooks stay as they
-    are: deny rules are only added, and only the kit's own gate entry is replaced."""
+    """(new settings, deny rules added, gate action 'add'|'replace'|'keep', deny rules a dash was taken off). Her keys,
+    rules and hooks stay as they are otherwise: a deny rule is only added, or repaired as repair_deny says, and only the
+    kit's own gate entry is replaced."""
     new = json.loads(json.dumps(data))
     perms = new.setdefault("permissions", {})
     if not isinstance(perms, dict):
@@ -1791,12 +1866,13 @@ def merge_settings(data, gate):
     pre = hooks.setdefault("PreToolUse", [])
     if not isinstance(pre, list):
         raise TypeError
+    fixed = repair_deny(deny)
     added = [d for d in DENY if d not in deny]
     gates = [e for e in pre if _is_gate(e)]
     action = "keep" if gates == [gate] else ("replace" if gates else "add")
     deny.extend(added)
     pre[:] = [e for e in pre if not _is_gate(e)] + [gate]
-    return new, added, action
+    return new, added, action, fixed
 
 
 def settings_bytes(new, raw):
@@ -1872,9 +1948,9 @@ def plan_adopt(folder, args):
     again = bool(cfg.get("adopted"))
     gate = gate_hook(sys.executable, args.kit_home)
     data, raw = read_folder_settings(folder)
-    new, added, gate_action = merge_settings(data, gate)
-    settings_change = raw is None or bool(added) or gate_action != "keep"
-    plan = {"again": again, "cfg": cfg, "gate": gate, "added": added, "gate_action": gate_action,
+    new, added, gate_action, fixed = merge_settings(data, gate)
+    settings_change = raw is None or bool(added) or bool(fixed) or gate_action != "keep"
+    plan = {"again": again, "cfg": cfg, "gate": gate, "added": added, "fixed": fixed, "gate_action": gate_action,
             "settings_raw": raw, "settings_new": settings_bytes(new, raw) if settings_change else None,
             "claude_md": ("skip", None, b""), "state": [], "dirs": [], "name": None}
     if again:                                     # a second adopt changes only an out-of-date gate or deny list
@@ -1918,6 +1994,10 @@ def print_check(folder, args, plan):
                 say("    deny rule: %s%s" % (d, " (the Slack bot's token file, new in 0.1.8)" if d in BOT_DENY else
                                          " (a Slack connector tool that posts or changes Slack, new in 0.1.8)"
                                          if d in SLACK_DENY else ""))
+            for d in plan["fixed"]:
+                say("    your own deny rule, a pasted dash taken off: %s" % d)
+            if plan["fixed"]:
+                say("    " + DASH_TWICE)
             if plan["gate_action"] != "keep":
                 say("    send gate hook: run with %s (the Python or the kit folder changed)" % sys.executable)
     else:
@@ -1947,7 +2027,12 @@ def print_check(folder, args, plan):
         if plan["settings_new"] is None:
             say("  %d. %s: nothing to add, the send gate and every deny rule are already there." % (n, w(SETTINGS_REL)))
         else:
-            say("  %d. Add to %s (nothing of yours is removed or changed):" % (n, w(SETTINGS_REL)))
+            say("  %d. Add to %s (nothing%s of yours is removed or changed):" % (
+                n, w(SETTINGS_REL), " else" if plan["fixed"] else ""))
+            for d in plan["fixed"]:
+                say("       your own deny rule, a pasted dash taken off: %s" % d)
+            if plan["fixed"]:
+                say("       " + DASH_TWICE)
             for d in plan["added"]:
                 say("       deny rule: %s" % d)
             if plan["gate_action"] != "keep":
@@ -2093,6 +2178,8 @@ def adopt(args):
                           "already there": "CLAUDE.md: hard-limits block already there"}[plan["claude_md"][0]])
         if plan["added"]:
             parts.append("%d deny rules added" % len(plan["added"]))
+        if plan["fixed"]:
+            parts.append("a pasted dash taken off %d of your deny rules" % len(plan["fixed"]))
         if plan["gate_action"] != "keep":
             parts.append("send gate %s" % ("added" if plan["gate_action"] == "add" else "updated"))
         say("done (%s)" % "; ".join(parts))
@@ -2104,6 +2191,8 @@ def adopt(args):
                       "NOT adopted", "do not use it as an adopted assistant; run %s and send this line to whoever set "
                                      "up your assistant" % _launcher_line(args.launcher, "adopt", "--undo", '"%s"' % folder))
     say("   Checked: the send gate and all %d deny rules are in %s" % (len(DENY), _shown(SETTINGS_REL)))
+    for line in dash_notes(folder):
+        say(line)
     record_adopted(args.kit_home, folder)
     if not args.no_plugin:
         try:
@@ -2182,6 +2271,9 @@ def undo_adopt(args):
                 continue
             add = (m.get("appended") or "").encode("utf-8")
             cur = path.read_bytes() if now is not None else b""
+            if rel == "CLAUDE.md" and add and cur.count(add) != 1:   # `listen on` may have put its sentence in the block
+                import slack_dm
+                cur = cur.replace((" " + slack_dm.EXCEPTION).encode("utf-8"), b"", 1)
             if rel == "CLAUDE.md" and add and cur.count(add) == 1:
                 _write(folder, rel, cur.replace(add, b"", 1))
                 done.append("removed the kit's hard-limits block from your CLAUDE.md (your later edits kept)")

@@ -230,6 +230,38 @@ Use a made-up brief text, not a real person's. Set the hour 5 to 10 minutes ahea
 49. When it has asks, there are at most five, each with two to four tap answers. Answer one; it is not asked again
     on the next check.
 
+## Writing to the assistant through its bot (off at first; only with the maintainer's word)
+
+50. While this item has not passed, `listen on` is refused for everybody. Use a test app that has the two changes the
+    kit's manifest does not make: the bot scope `im:history`, and a messages tab you can write in (App Home;
+    `messages_tab_read_only_enabled: false`). Install the app again after both; note whether the token stayed the same.
+    Without the second change there is no field to type to the bot.
+    a. In your own Command Prompt run the line of item 51 with `listen on` at the end: one sentence says that it is not
+       open yet. Run it with `listen on --hand-test` and type yes. It says that it is a test and when it ends.
+    b. Send the bot one message you typed (from a computer, and from a phone), one an app posted in your name, one you
+       edited, one with a file, one forwarded, one with a link preview, and one reply in a thread under a note of the
+       bot. Read each in Slack's own API answer and note which fields it has.
+    c. The kit counts on these: an app's post carries `app_id`, `bot_id` or `bot_profile`; a typed one carries
+       `client_msg_id` and none of `APP_MARKS` in `slack_dm.py`; an edited one carries `edited`; a forwarded part and a
+       link preview are in `attachments`, never in `text`. The kit does not see the reply in the thread; note if Slack
+       does list it. If one of these is not so, this item has failed: run `listen off`, and it stays shut.
+    Only when all of it is so may the maintainer set `HAND_TEST_50_PASSED = True` in `slack_dm.py`, in a new release.
+51. With the same two changes in the Slack app: ask the assistant to run `listen on --hand-test`. It must be refused, with
+    a line for your own Command Prompt. Paste it there and type yes. `listen status` says "ON (hand test, ends at ...)".
+    Write "are you there?" to the bot: "On it" comes within a minute. Have an app post in your name in that
+    conversation: nothing happens, and the next check only counts it. Then ask the assistant for `listen off`: it runs
+    it itself, and a new message gets no answer. Turn the test on once more and leave it: after 4 hours a message gets
+    no answer, `listen status` says OFF, and the next check says once that the hand test is over.
+
+## The first installs' findings (0.1.11)
+
+52. On a first run, answer the leadership question with one name and one email address. Both stand whole in
+    `state\senders.md`, one row each, and in the Leadership line of `CLAUDE.md`.
+53. At step 4 of the setup the assistant says first that it is optional, and shows the tool names with nothing in front.
+    Add one with a dash in front on purpose, for this folder only, and start again from the shortcut: step 5 names that
+    rule and says what to do. Remove it afterward.
+54. In the first report, each thing that needs you says "draft: yes, in Gmail" or "draft: no".
+
 ## What to send back
 
 For each numbered item: passed, failed, or what happened instead. For a failure, the last lines on screen.

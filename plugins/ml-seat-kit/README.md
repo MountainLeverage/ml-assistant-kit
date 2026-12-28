@@ -126,6 +126,28 @@ the stop line names the tests that did not pass (the first three, then "and N mo
 file also has each test's seconds and, at its end, the ten slowest tests and the total by test file (see 0.1.7
 below).
 
+## What changed in 0.1.11
+
+Most of this comes from the first people who set up 0.1.10 by themselves.
+
+- **Leadership can be names or email addresses.** The setup question took names only, so an address lost its dots and
+  its at sign. An address now stays whole, and a name keeps its accents and apostrophes. On a new assistant each one also
+  gets a row in `state/senders.md`. A `senders.md` that is already there is never touched. If your addresses were garbled,
+  ask your assistant to put them into `state/senders.md`.
+- **Step 4 of the setup says first that it is optional**, and gives the tool names with nothing in front. The first
+  person pasted the dash of the list along with each name, and such a rule does nothing. At each start the kit takes the
+  dash off a rule that refuses a tool; when the same rule is there without the dash too, the dashed one is taken out. A
+  rule that allows a tool is only named, with what to do: the kit never gives a permission for you. `adopt` does the
+  same with the refusal rules in your folder's settings, and `adopt --undo` brings your settings file from before back.
+- **Each thing that needs you says whether a draft exists**, and where: "draft: yes, in Gmail" or "draft: no".
+- **Your assistant can read what you write to its own Slack bot (not open yet).** `listen on` is refused in this version,
+  until a test against real Slack has passed. Later it is off until the person who set up your assistant asks you to
+  turn it on and gives you the steps. Then only what you typed yourself counts. It cannot send mail, and your assistant's
+  rules say that such a message changes no settings and approves nothing. See the last part of `docs/SLACK_BOT.md`, and
+  "The assistant's own Slack bot" below.
+- **A first setup works on Python 3.9.** It stopped there with an error; a Mac with only Apple's own tools has that one.
+- **The Mac launcher's own note** no longer offers a double-click in Finder, which does not start a downloaded file.
+
 ## What changed in 0.1.10 (a Mac, second part: the Mac launcher)
 
 `launcher/Assistant.command` is the Mac's launcher: a plain `sh` file that makes the same decisions as
@@ -149,7 +171,7 @@ self test on Windows skips them with the reason.
   `SEAT_KIT_HOME`), writes `python.txt` and its own copy `Assistant.command` there, and seat_setup.py makes the
   assistant's folder (`~/Assistant`, or `SEAT_HOME`). It deletes only its own download (`dl-<number>.zip` and
   `.txt`) and a half-made copy of itself, all inside the kit folder. No sudo, no eval, nothing piped into a shell.
-- **Started from Finder or from Terminal.** It finds its own folder from its own path, never from the folder it was
+- **Started from Terminal.** It finds its own folder from its own path, never from the folder it was
   started in, and paths with spaces work. `SEAT_KIT_DRY_OPEN=1` prints the line it would run instead of opening
   Claude Code.
 - **The kit zip** carries `Assistant.command` with LF line ends and marked runnable (Unix mode 0755); the one written
@@ -355,7 +377,37 @@ follows `docs/SLACK_BOT.md` (six steps, about five minutes).
   (`conversations.open`, then `chat.postMessage`). There is no channel or person argument, and a non-direct channel
   from Slack is never posted to. The app manifest (`docs/slack-bot-manifest.yaml`) has two bot scopes,
   `chat:write` and `im:write`: no read scope, no user scope, no events, no slash commands, a read-only messages tab.
-  The bot never reads Slack and never answers.
+  The bot never reads Slack and never answers, unless both locks in the next point are opened.
+- **Listening to the owner (off, never offered, and not open in this version).** `listen on` is refused in one
+  sentence until HAND_TEST item 50 has passed against real Slack: `HAND_TEST_50_PASSED` in `scripts/slack_dm.py` is
+  False, and only the maintainer changes it, in a release. For that test there is `listen on --hand-test`, in the
+  person's own window and with the same typed yes. It ends by itself 4 hours after the yes. The end is locked in with
+  the yes and held against the PC's clock before a look and against the time in Slack's own answer after it, so a clock
+  that is set back never makes it longer. After it nothing is looked at or shown, the yes and the mark are taken out of
+  the bot's file, and one line says so at the next wake. `listen status` says when it ends. The rest of this point is
+  how it works once it is on. Two locks: the person runs `slack_dm.py listen on` in their own
+  Command Prompt and types yes (kept inside the locked part of the bot's file, for that one seat folder: a copy of
+  the folder or of the file is off; refused for a command that Claude Code started; `listen off` works from anywhere),
+  and the Slack app has the `im:history` scope, which the manifest here does not ask for. The app needs a second
+  change too: this manifest makes the bot's messages tab read only, so the owner has no field to write in. To turn it
+  on, at api.slack.com/apps, in this order: (1) OAuth & Permissions, add the bot scope `im:history`; (2) App Home,
+  allow messages from the messages tab (`messages_tab_read_only_enabled: false`); (3) install the app again; (4) the
+  person runs `listen on`. The manifest in the kit stays as it is. A seat that is not turned on never opens its token
+  for this. A copied or moved folder opens it once: its first look finds that the yes was for another folder, takes the
+  yes and the mark out of its own copy of the file, and says so. Once on, the sleeper
+  looks at that one direct message every 30 seconds and wakes the chat for what the owner typed. Refused, counted and
+  never shown: any other author, any mark of an app, no `client_msg_id`, an edit, no readable time, no text. One
+  check loop never reads a message twice. While another program holds the bot's file open, `listen off` tries three
+  times and then says NOT TURNED OFF.
+  New is what Slack dates after the newest message at the yes; the PC's clock only decides the 24 hours. Looks that
+  fail for an hour are said once in the chat. `listen on` also puts the one exception to "only the person's own words"
+  into a CLAUDE.md that an older kit wrote, or prints it; adopt undo takes it out again (a CLAUDE.md that
+  adopt itself made is then left in place, and undo says so).
+  Which marks Slack really sets is not measured yet (HAND_TEST, the last section): that is what holds it shut.
+  `state/slack_listen.json` keeps times, counts and codes, never a text. It is a plain file, so only a code of one plain
+  word is ever printed from it. Every value from a file, from Slack or from an error that `tick.py` prints is on one
+  line, so none can look like a message from the person. The rules every seat gets (CLAUDE.md, SKILL.md, `loop.md`) name
+  the one exception, also where nobody listens; `loop.md` has the assistant ask `listen status` before a message counts.
 - **The token lives in one file**, `.seat/slack_bot.json` in the seat folder. The person sets it at a hidden prompt,
   by pasting a line the assistant prints (`slack_dm.py setup-line`) into a Command Prompt window; a token on a
   command line is refused. The paste key named everywhere is Shift+Insert (since 0.1.9, see "What changed in
@@ -578,13 +630,13 @@ step 1's Claude Code path as Windows gave it to them (cmd has no simple way to e
 | `scripts/brief.py` | The daily brief: `save` (the person's text, byte for byte), `set` (the hour and the compare days), `due`, `done <date>`, `answer switch` or `answer keep <N>`, `status`. State in `state/brief.json`. `tick.py begin` prints its `BRIEF DUE` line, and the sleeper wakes at the brief's hour. It sends nothing itself; after the switch it prints the one `slack_dm.py send` line. |
 | `scripts/ledger.py` | One line per thread in `state/ledger.jsonl`. |
 | `scripts/backup.py` | Zips the seat's own state into a folder the person picks (a Drive folder). |
-| `scripts/slack_dm.py` | The assistant's own Slack bot: `send` (a DM to the pinned owner only), `status`, `fallback-line`, `setup-line`, and `set-token` (run by the person in a Command Prompt window, token at a hidden prompt). |
+| `scripts/slack_dm.py` | The assistant's own Slack bot: `send` (a DM to the pinned owner only), `status`, `fallback-line`, `setup-line`, and `set-token` (run by the person in a Command Prompt window, token at a hidden prompt), and `listen on`, `off` or `status` (off, and `on` is refused in this version, except for a 4-hour `--hand-test`). |
 | `docs/SLACK_BOT.md`, `docs/slack-bot-manifest.yaml` | The person's six steps to make that bot, and the Slack app manifest they paste (two scopes: `chat:write`, `im:write`). |
 | `scripts/read_thread.py`, `scripts/summarize_search.py` | Compact views of saved Gmail results. |
 | `scripts/seat_common.py` | Finds the seat folder: `--seat`, else `CLAUDE_PROJECT_DIR`, else the current folder, walked up to the marker `.seat/seat.json`. |
 | `skills/seat-start/SKILL.md` | The start skill: open items, Brain inbox through the person's own connector, STOP, start the loop, and the first-run walk through what only the person can do. |
 | `skills/seat-start/loop.md` | What one tick does. Ships with the kit (no blanks to fill), so a kit update improves it. |
-| `templates/` | Filled into the seat once: `CLAUDE.md` (names and leadership from the three questions), and empty `open-items.md`, `corrections.md`, `senders.md`, `decisions.md`. |
+| `templates/` | Filled into the seat once: `CLAUDE.md` (names and leadership from the three questions), `senders.md` (one row for each leader named), and empty `open-items.md`, `corrections.md`, `decisions.md`. |
 | `tests/` | Standard-library `unittest`; also runs under pytest. `test_privacy.py` fails on any private word in any kit file. `test_start.py` (0.1.8) covers start.py, the stub, the shortcuts (real ones in a made-up profile; `--startup` and `SEAT_STARTUP` name a temp Startup folder, as `--desktop` and `SEAT_DESKTOP` name a temp desktop) and the second-loop refusal. |
 | `tools/make_kit.py` | Builds the zip the launcher downloads. |
 
@@ -643,7 +695,7 @@ Since 0.1.4 step 3 renames, overwrites and deletes nothing that may be in use, a
    what Windows (or curl) said, and the kit folder.
 
 Each launcher names the oldest kit it runs for self test, adopt and remove (`KIT_NEED` in the `.cmd` and the
-`.command`, `$KitNeed` in the `.ps1`: the kit's own version, 0.1.10 for all three since 0.1.10; `make_kit.py` refuses a zip where they
+`.command`, `$KitNeed` in the `.ps1`: the kit's own version, the same in all three since 0.1.10; `make_kit.py` refuses a zip where they
 differ). An ordinary start never checks it, so a 0.1.7 launcher runs kit 0.1.8 on its next start. Every mode prints
 `Kit in use: <version> (<folder>)`, read from the kit it is about to run, before running it. Self test and adopt
 run only a kit just put in place and at least that version; otherwise they stop with one line, naming the kit
@@ -698,8 +750,8 @@ this kit, a fix made in one place must be carried to the other by hand.
 ## Not in this version
 
 Sending with an approval (the gate is deny-all), the phone surface, the memory server, Windows auto sign-in, the
-open-items sidebar, a terminal color profile, reattaching to a backgrounded session, a Slack bot that reads Slack or
-answers, and writing the daily brief to a board. (Starting at Windows sign-in came in 0.1.8.)
+open-items sidebar, a terminal color profile, reattaching to a backgrounded session, a Slack bot that anyone but
+its owner can write to, and writing the daily brief to a board. (Starting at Windows sign-in came in 0.1.8.)
 
 Calendar events are gated too, because an invitation is a send: an event made with guests is refused, and so is any
 change, move or removal of an event (the gate cannot see who is already on it). An event with no guests, such as a

@@ -15,6 +15,7 @@ import tempfile
 import time
 import unittest
 from contextlib import redirect_stdout
+from unittest import mock
 
 from tests import _helpers
 from tests.test_adopt import AdoptBase
@@ -265,6 +266,17 @@ def comparable(text):
     return re.sub(r"^(Ran \d+ tests?) in [\d.]+s$", r"\1", "\n".join(lines), flags=re.M)
 
 
+# A failed sub-test: a newer unittest (seen on Python 3.11 and 3.12) prints a line for it. An older one (3.9) prints nothing,
+# not even the end of the test's own line, so the next test's line is glued to it. The kit's runner always ends that line.
+SUBTEST_IS_PRINTED = "addSubTest" in vars(unittest.TextTestResult)
+GLUED = re.compile(r" \.\.\. (?=test\w* \([\w.]+\)(?: \.\.\. |$))", re.M)
+
+
+def with_line_ends(before):
+    """What plain unittest printed, on an old Python with the line ends it leaves out after a failed sub-test."""
+    return before if SUBTEST_IS_PRINTED else GLUED.sub(" ... \n", before)
+
+
 def marks(text, kind):
     return [ln for ln in text.splitlines() if ln.startswith("SEAT-KIT-TEST-%s " % kind)]
 
@@ -361,6 +373,7 @@ class Runner(Base):
             with self.subTest(name):
                 kit = self.kit(source)
                 rc, before = plain(kit)
+                before = with_line_ends(before)
                 res = s.run_suite(None, kit=kit)
                 self.assertEqual(res["returncode"], rc)
                 want = s.parse_unittest(before)
@@ -376,6 +389,16 @@ class Runner(Base):
         self.assertEqual(s.parse_noise(s.run_suite(None, kit=self.kit(with_noise(PASSING_SUITE, mw)))["output"]), mw)
     # seven plain unittest runs x 120 s = 840 s (its run_suite calls have only run_suite's own limits)
     test_the_parse_is_the_same_as_plain_unittest_on_the_same_suite.selftest_seconds = 840
+
+    def test_only_the_line_end_an_old_unittest_leaves_out_is_put_in(self):
+        a, b, doc = "test_a (tests.test_fake.Fake)", "test_b (tests.test_fake.Fake)", "Its first line."
+        whole = "%s ... ok\n%s ... skipped 'no ... test here'\n%s\n%s ... FAIL\n\nRan 3 tests in 0.1s\n" % (a, b, a, doc)
+        glued = "%s ... %s ... %s\n%s ... %s ... ok\n" % (a, b, a, doc, b)
+        ended = "%s ... \n%s ... \n%s\n%s ... \n%s ... ok\n" % (a, b, a, doc, b)
+        for printed, want in ((True, glued), (False, ended)):
+            with self.subTest(printed), mock.patch.dict(globals(), SUBTEST_IS_PRINTED=printed):
+                self.assertEqual(with_line_ends(whole), whole)
+                self.assertEqual(with_line_ends(glued), want)
 
     def test_a_skip_reason_with_an_apostrophe_is_counted_and_named(self):
         """unittest prints such a reason in double quotes (the short-TEMP test's "this PC's TEMP ..."); before 0.1.7

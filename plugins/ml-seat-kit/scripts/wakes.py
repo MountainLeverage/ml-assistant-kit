@@ -295,7 +295,10 @@ def due_lines(st, now=None, restate=False, ledger=None):
     now = time.time() if now is None else now
     errors = []
     rows = fold(read_events(ledger, errors), errors)
-    return bad_row_lines(st, errors) + compute_lines(rows, st, now, first_beat=restate)
+    # one row, one line, whatever is in it: a note must never look like a block of its own (0.1.11, the owner's Slack
+    # message is one)
+    return [seat_common.one_line(ln)
+            for ln in bad_row_lines(st, errors) + compute_lines(rows, st, now, first_beat=restate)]
 
 
 def run_due(now=None, restate=False, ledger=None, state=None):
@@ -366,9 +369,9 @@ def show(r):
     at = _dt(r["at"]).strftime("%a %Y-%m-%d %H:%M")
     extra = " snoozed x%d" % r["snoozes"] if r["snoozes"] else ""
     tail = " | %s: %s" % (r["status"], r["line"]) if r["status"] != "open" else ""
-    return "%s  %s  [%s%s]  %s  (grace %dm)%s%s" % (
+    return seat_common.one_line("%s  %s  [%s%s]  %s  (grace %dm)%s%s" % (
         r["id"], at, r["status"], extra, r["text"], r["grace_min"],
-        (" | context: " + r["context"]) if r["context"] else "", tail)
+        (" | context: %s" % r["context"]) if r["context"] else "", tail))
 
 
 def main(argv=None):
@@ -420,11 +423,12 @@ def main(argv=None):
             print("\n".join(show(x) for x in shown) or "(no %swakes)" % ("" if args.all else "open "))
             return 0
     except (KeyError, ValueError) as exc:
-        print("error: %s" % exc)
+        print(seat_common.one_line("error: %s" % exc))
         return 2
     print(show(r))
     if r.get("learned"):
-        print("LEARNED: write this lesson to state/corrections.md this turn (it outlives the promise): %s" % r["learned"])
+        print(seat_common.one_line("LEARNED: write this lesson to state/corrections.md this turn (it outlives the "
+                                   "promise): %s" % r["learned"]))
     return 0
 
 
